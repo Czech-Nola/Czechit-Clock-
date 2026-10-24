@@ -83,8 +83,8 @@ Confirmed 2026-10-23: program 2 set to 2:00 and run for 30 s. Byte 5 = 1, byte 1
 
 # PerfectCue RJ45 bus
 
-- The pinout is the same as the Limitimer: 1/8 = +12 V, 2/7 = D- (B), 3/6 = D+ (A), 4/5 = GND. The XLR jack carries 1 = +12 V, 2 = GND, 3 = B (D-).
+- Pinout (confirmed on a real PerfectCue): 1/8 = +12 V, 3/6 = D+ (A), **4/5 = D- (B), 2/7 = GND**. B- and GND are swapped compared with the Limitimer. The XLR jack carries 1 = +12 V, 2 = GND, 3 = B (D-).
 - Line settings are 19200 8N1. The cue light sends **one byte per button press**: `0x0F` Next, `0x1F` Previous, `0x2F` Blank (yellow off), `0x3F` Blank (yellow on).
 - At rest both data lines sit near 0 V, with no fail-safe bias, so the transmitter only drives the line while it is sending.
 - Source: Bitfocus Companion DSAN PerfectCue module documentation. That source also says that sending Enter, arrow keys or letters to a cue light in master mode flashes its LEDs. This app never transmits.
-- Our first PerfectCue tests heard nothing because the adapter GND was on pin 1 (+12 V) instead of pin 4.
+- Our first PerfectCue tests heard nothing because the adapter GND was on pin 1 (+12 V) instead of pins 2/7.

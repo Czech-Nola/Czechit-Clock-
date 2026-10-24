@@ -174,7 +174,7 @@
   "_strict_checksum": "true = drop messages whose checksum doesn't match (turn on once you've confirmed your hardware checksums are clean)",
   "strict_checksum": false,
   "log_raw": false,
-  "_cue": "PerfectCue serial. RJ45 direct (Waveshare on the cue light's RJ45: pin 3 -> A+, pin 2 -> B-, pin 4 -> GND, never pins 1/8) = 19200. TP-2000X-PC adapter = 9600.",
+  "_cue": "PerfectCue serial. RJ45 direct (Waveshare on the cue light's RJ45: pins 3/6 -> A+, 4/5 -> B-, 2/7 -> GND, never pins 1/8) = 19200. TP-2000X-PC adapter = 9600.",
   "_cue_blank_mode": "auto = follow the cue light's 2F/3F if it ever sends 2F, else each BLANK press toggles | follow | toggle",
   "_web": "Web control page: open http://<this computer's IP>:8080 on any phone/tablet/laptop on the same network. Set a password to require a login (any user name).",
   "web": {

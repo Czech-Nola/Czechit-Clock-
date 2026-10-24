@@ -137,7 +137,7 @@ The baud scan's scoring is a guess. On a PRO-2000 the right answer is **19200 8N
 ## 8. PerfectCue
 
 ### RJ45 direct (recommended, same Waveshare adapter as the Limitimer)
-The PerfectCue RJ45 uses the **same pinout as the Limitimer** and **19200 8N1**. It sends **one byte per button press**:
+The PerfectCue RJ45 runs at **19200 8N1**, but its **B- and GND are swapped compared with the Limitimer**. It sends **one byte per button press**:
 
 | Byte | Meaning |
 |---|---|
@@ -152,18 +152,16 @@ Wiring, with the second Waveshare on the cue light's RJ45:
 
 | PerfectCue RJ45 | Waveshare |
 |---|---|
-| 3 (D+ / A) | A+ |
-| 2 (D- / B) | B- |
-| 4 (GND) | GND |
+| 3 and 6 | A+ |
+| 4 and 5 | B- |
+| 2 and 7 | GND |
 | 1 / 8 (+12 V) | **never connect** |
-
-If that gives nothing, the Companion docs say the PerfectCue is "close to RS-485 but not quite". In that case, try **pin 3 to A+** and **pin 4 (GND) to B-**, keeping pin 4 on GND as well.
 
 In **Settings**, set **PerfectCue** to ON, choose the second Waveshare's COM port for **PerfectCue port**, and set **PerfectCue baud** to **19200**. The clock recognises the bytes by itself. 9600 is used only for DSAN's TP-2000X-PC text adapter.
 
 **BLANK:** some cue lights send only `3F` on every BLANK press. The PerfectCue tested on 2026-10-13 did this. Others alternate between `3F` and `2F`. With `"blank_mode": "auto"` (the default), the clock follows `2F`/`3F` once it has seen a `2F`. Until then, each press switches BLANK on and off. You can force a behavior with `"follow"` or `"toggle"`.
 
-**Confirmed** on a real PerfectCue: pin 3 to A+, pin 2 to B-, pin 4 to GND, 19200 8N1. Presses arrive as single bytes `0F` (NEXT), `1F` (BACK) and `3F` (BLANK).
+**Confirmed** on a real PerfectCue: 3/6 to A+, 4/5 to B-, 2/7 to GND, 19200 8N1. Presses arrive as single bytes `0F` (NEXT), `1F` (BACK) and `3F` (BLANK).
 
 ### USB keystrokes (no adapter needed)
 1. The PerfectCue has **two USB ports** and can drive two computers at once. Connect one to the presentation computer and the **other to the clock PC**.
