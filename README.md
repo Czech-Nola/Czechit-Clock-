@@ -1,2 +1,287 @@
-# Czechit-Clock-
-Speaker timer and slide advance monitor 
+# Czechit Clock
+
+A Windows (and macOS) program that reads a **DSAN Limitimer** speaker timer and a **DSAN PerfectCue** cue light over RS-485, then shows a full-screen presenter clock and slide-advance indicator on any display output, such as the PC's HDMI port into a confidence monitor, switcher or LED processor. A built-in web page lets you control it and send messages to the presenter from a phone or laptop.
+
+Czechit Clock is an independent project by Czechit Productions LLC. It is not made, endorsed or supported by DSAN Corp. "Limitimer" and "PerfectCue" are DSAN's names for their products.
+
+![](shot.png)
+
+## 1. Hardware
+
+The recommended setup reads the RJ45 signal-light bus **directly**, with one cheap USB-RS485 adapter per device:
+
+```
+Limitimer  (RJ45 signal-light jack) --Cat5 / breakout--> Waveshare USB-RS485 --> PC  COMx
+PerfectCue (RJ45)                   --Cat5 / breakout--> Waveshare USB-RS485 --> PC  COMy   (optional)
+```
+
+| Item | Qty | Notes |
+|---|---|---|
+| Waveshare industrial USB to RS485 (CH343G) | 1-2 | One for the Limitimer, one for the PerfectCue. Shows up as *USB-Enhanced-SERIAL CH343*. |
+| RJ45 screw-terminal breakout + short Cat5 patch | 1-2 | |
+| Windows PC with HDMI (e.g. Intel NUC) | 1 | Any hardware from the last 10 years is fast enough. |
+
+**Wiring.** Pins 1 and 8 carry **+12 V. Never connect them to the adapter.**
+
+| RJ45 pin | Limitimer PRO-2000 | PerfectCue |
+|---|---|---|
+| 3 and 6 | A+ | A+ |
+| 2 and 7 | B- | GND |
+| 4 and 5 | GND | B- |
+| 1 and 8 | +12 V, **not connected** | +12 V, **not connected** |
+
+Both run at **19200 8N1**. The Waveshare's RXD LED should flicker; if it is lit steadily, A and B are swapped. Full protocol details are in `LIMITIMER_RJ45_PROTOCOL.md`.
+
+**Alternatives:**
+- DSAN's **TP-2000X** touch-panel adapters convert the bus to a documented ASCII protocol (9600 8N1) over RS-232. The clock still reads that (section 5), but you don't need them any more.
+- The **PRO-2000RM** rackmount Limitimer has the same ASCII protocol on its own RS-232 port.
+- The PerfectCue can also be read as a **USB keyboard** with no adapter at all (section 8).
+
+## 2. Build the .exe (once, on any Windows PC)
+
+1. Install Python 3.10 or newer (3.14 works) from python.org and tick **Add python.exe to PATH**.
+2. Double-click `build_exe.bat`.
+3. Copy the `dist` folder to the show PC. You don't need Python on the show PC.
+
+To run without building: `pip install -r requirements.txt` (this installs pygame-ce, the maintained fork of pygame, which has packages for current Python versions), then `python czechit_clock.py`.
+
+## 3. Set up
+
+1. Plug in the USB adapters and start `CzechitClock.exe`. If a configured COM port isn't found, a message at the bottom of the screen tells you.
+2. Press **S** (or **F2**, or **right-click**) to open **Settings**:
+   - **Limitimer port / PerfectCue port:** click `<` `>` or use the Left/Right keys to step through the COM ports Windows can see. Each one shows its description, such as *USB-Enhanced-SERIAL CH343* for the Waveshare or *USB Serial Port* for an FTDI or DSAN KES-485 cable. Pick **OFF** for a device you aren't using.
+   - Next to each port, a status shows **RECEIVING DATA** (green), **open, no data yet** (yellow), or an error such as *not found* or *in use by another program*.
+   - Plugged in an adapter after opening the panel? Press **R** to rescan.
+   - **Baud** (9600 for the DSAN ASCII protocol), **Background**, **Traffic lights**, **Stop at zero**, **Start in** (window or fullscreen) and **Display** are set here too.
+   - **SAVE (Enter)** applies the changes immediately, without a restart, and writes them to `config.json`. **CANCEL (Esc)** throws them away.
+3. To see the raw data, run `CzechitClockConsole.exe --sniff COM5`, or press **D** in the clock for the debug overlay.
+4. Test without hardware by running `CzechitClock.exe --sim`.
+5. For a set-and-forget box, put a shortcut to `CzechitClock.exe` in `shell:startup` and turn on Windows auto-login.
+
+You can still edit `config.json` by hand. `CzechitClockConsole.exe --list-ports` prints every COM port with its hardware ID.
+
+## 4. What the screen shows
+
+- **Main time** (remaining, elapsed or time of day). Its color follows the Limitimer's green/yellow/red lights. It turns grey with **TIMER SIGNAL LOST** if data stops for 3 seconds.
+- **Program / Session** that is selected on the Limitimer.
+- **BACK / BLANK / NEXT** tiles that light when the PerfectCue fires. BLANK stays lit until blank is turned off.
+- A **yellow border flash** when the Limitimer sends BEEP.
+
+### Window or fullscreen
+
+- **The default is a normal window.** You can drag it by the title bar, resize it, minimize it and maximize it like any other window. It reopens where you left it; the position and size are saved in `window_state.json` next to the program. If that monitor is gone, it reopens centered.
+- **Choose the startup mode** with `"mode": "window"` or `"mode": "fullscreen"` in `config.json`, or override it with `CzechitClock.exe --window` / `--fullscreen`.
+- **Switch while running** with **F11**, **Alt+Enter** or a **double-click**. **Esc** leaves fullscreen and never quits.
+- **Window mode:** the window can be resized and dragged to any monitor. The clock scales to fit. Switching to fullscreen and back returns it to the same place and size.
+- **Fullscreen mode:** by default this is a *borderless* window covering the whole display set by `display.index`. It doesn't flicker or change the display mode when you switch. It stays on top of other windows on that output (`topmost_when_fullscreen`). Set `exclusive_fullscreen: true` if you want classic fullscreen instead.
+- **F10** moves the clock to the next display.
+- **Always on top** in window mode: set `always_on_top: true`. This is handy for a small clock in the corner of an operator screen.
+
+**Keys:** `S` / `F2` / right-click opens Settings · `F11`/`Alt+Enter`/double-click switches window and fullscreen · `Esc` leaves fullscreen · `F10` next display · `Ctrl+Q` quit · `H` key hints · `D` debug overlay (port status, last raw messages, checksum errors) · `M` changes the main field · `K` background colour · `L` traffic lights on/off · `Z` stop at zero on/off · `P` PerfectCue on/off · `G` progress bar on/off · `T` all on-screen text on/off. The web control address is shown in the hint bar (press `H`).
+
+### Traffic lights, overtime and chroma key
+
+- **Traffic lights:** a red, yellow and green lamp column mirrors the lights on the DSAN controller exactly. Each lamp lights when the Limitimer sends it on and goes dark when the Limitimer sends it off, so blink mode is mirrored too. Put it on the `right` or `left` with `traffic_lights_position`, or press **L** to show or hide it.
+- **Stop at zero:** with `stop_at_zero: true`, the main clock holds **00:00** in red and a small red **OVER** box keeps counting, for example `-01:23`. With it set to `false`, the main clock itself counts `-01:23`. Press **Z** to switch.
+  - If the Limitimer holds 00:00 when time runs out, the clock times the overtime itself, starting from the moment 00:00 arrived. If the Limitimer sends its own overtime value, either negative or counting back up with the red light on, that value is used instead. **D** (debug) shows which method is active.
+- **Sum-Up** on a Limitimer is the *warning time*, when the yellow light comes on. It is shown as "SUM-UP AT". **Elapsed** is calculated as total time minus remaining time, plus any overtime.
+- **Chroma key background:** set `colors.background` in the config, or press **K** to cycle through black, chroma green (0,177,64), chroma blue (0,71,187) and magenta. Set `panel_backgrounds: false` to remove the dark tiles.
+  - **Use chroma blue or magenta if you show the green light or the green NEXT tile.** A green key can remove them. You can also change `colors.green` to a shade your keyer ignores.
+  - Lamp glow is turned off automatically on any background other than black, so there's no colored halo for the keyer to catch.
+
+## 5. Protocol reference (DSAN ASCII API)
+
+Frame: `>` BODY `space` CK `CR`. CK is the low byte of the sum of the BODY bytes plus 0x20, written as 2 hex digits.
+
+- **Limitimer to PC:** `RTSTR=mm:ss` (remaining), `TTSTR=` (total), `STSTR=` (sum-up/elapsed), sent at about 4 Hz. Also `GRN/YEL/RED LEDON|LEDOF`, `P1/P2/P3/SES LEDON|LEDDM|LEDOF`, `BKLED..`, `BPLED..`, `SMON/SMOF`, `BEEP`.
+- **PerfectCue to PC:** `FRWLEDON/OF`, `RVSLEDON/OF`, `BLKLEDON/OF`. Forward and back turn off by themselves after about 1.4 s.
+
+Sources: DSAN *Touch Panel Integration – Timers* and *– Cue Lights* PDFs, dsan.com/touch-panel-interface.
+
+**Checksums:** the parser accepts messages with or without a checksum. It counts mismatches in the debug overlay. Set `strict_checksum: true` to drop those messages instead. Leave it off until you've watched some real data.
+
+## 6. RJ45 direct: setup
+
+1. Wire the Waveshare as in section 1.
+2. In **Settings** (press S), choose the Waveshare COM port for **Limitimer port** and set **Limitimer baud** to **19200**. Save.
+3. The status should change to **RECEIVING DATA**, and the debug overlay (press D) shows `open (RJ45 direct)`.
+
+The protocol is detected automatically. A port carrying TP-2000X text (9600) still works the same way.
+
+**Test without hardware** by replaying one of the included captures:
+```
+CzechitClockConsole.exe --replay samples\pro2000_capture_2026-10-04.txt --window
+```
+Add `--replay-speed 4` to play it back faster.
+
+With RJ45 direct, the clock shows:
+- the selected program (P1, P2, P3 or Session) and whether it is running
+- total, sum-up and remaining time
+- overtime, as the Limitimer itself counts past zero
+- green, yellow and red lights, worked out from the times exactly as the Limitimer does
+- Beep, which flashes the border when the light changes
+- Blink, which makes the red lamp flash at time-out
+
+## 7. Capture tool (RS485Capture)
+
+`RS485Capture.exe` records the raw bus so new Limitimer firmware or settings can be decoded. It only listens and never transmits.
+
+```
+RS485Capture.exe                        # interactive: pick the port, scan or capture
+RS485Capture.exe COM5 --baud 19200      # records packets to capture_*.txt
+```
+While capturing, type what you are doing and press Enter (for example `start 2:00`, `stop`, `program 2`). Each note is written into the log next to the bytes.
+
+The baud scan's scoring is a guess. On a PRO-2000 the right answer is **19200 8N1** even when the scan ranks something else first.
+
+## 8. PerfectCue
+
+### RJ45 direct (recommended, same Waveshare adapter as the Limitimer)
+The PerfectCue RJ45 uses the **same pinout as the Limitimer** and **19200 8N1**. It sends **one byte per button press**:
+
+| Byte | Meaning |
+|---|---|
+| `0F` | NEXT (green) |
+| `1F` | BACK (red) |
+| `2F` | BLANK, yellow light off |
+| `3F` | BLANK, yellow light on |
+
+Source: the Bitfocus Companion DSAN PerfectCue module documentation.
+
+Wiring, with the second Waveshare on the cue light's RJ45:
+
+| PerfectCue RJ45 | Waveshare |
+|---|---|
+| 3 (D+ / A) | A+ |
+| 2 (D- / B) | B- |
+| 4 (GND) | GND |
+| 1 / 8 (+12 V) | **never connect** |
+
+If that gives nothing, the Companion docs say the PerfectCue is "close to RS-485 but not quite". In that case, try **pin 3 to A+** and **pin 4 (GND) to B-**, keeping pin 4 on GND as well.
+
+In **Settings**, set **PerfectCue** to ON, choose the second Waveshare's COM port for **PerfectCue port**, and set **PerfectCue baud** to **19200**. The clock recognises the bytes by itself. 9600 is used only for DSAN's TP-2000X-PC text adapter.
+
+**BLANK:** some cue lights send only `3F` on every BLANK press. The PerfectCue tested on 2026-10-13 did this. Others alternate between `3F` and `2F`. With `"blank_mode": "auto"` (the default), the clock follows `2F`/`3F` once it has seen a `2F`. Until then, each press switches BLANK on and off. You can force a behavior with `"follow"` or `"toggle"`.
+
+**Confirmed** on a real PerfectCue: pin 3 to A+, pin 2 to B-, pin 4 to GND, 19200 8N1. Presses arrive as single bytes `0F` (NEXT), `1F` (BACK) and `3F` (BLANK).
+
+### USB keystrokes (no adapter needed)
+1. The PerfectCue has **two USB ports** and can drive two computers at once. Connect one to the presentation computer and the **other to the clock PC**.
+2. It shows up as an ordinary keyboard and sends **Right Arrow** (NEXT), **Left Arrow** (BACK) and **B** (BLANK). The clock lights the matching tile.
+3. That works while the clock window has focus, which is normal on a dedicated clock PC. To catch the keys even when another program is in front, set `"cue_keys": {"global": true}` in `config.json` (Windows). The keys still reach the other program.
+4. Leave the serial PerfectCue input off (`"cue": {"enabled": false}`, or **PerfectCue port = OFF** in Settings).
+
+**Tip:** if the clock PC also runs software that responds to arrow keys, use DSAN's CueLightProgrammer to set that USB port to unused keys such as F13, F14 and F15. Then put the same names in `cue_keys`, for example `"forward": ["f13"]`.
+
+Note: BLANK switches on and off with each B press, the same way PowerPoint's black screen does. If the clock starts out of step, press B once more.
+
+### Timer only (no PerfectCue)
+
+To use the clock without a PerfectCue, turn the PerfectCue off. You can do this in three ways:
+- In **Settings** (S), set **PerfectCue** to **OFF (timer only)**. This setting is saved.
+- In `config.json`, set `"perfectcue": {"enabled": false}`.
+- Press **P** to switch it live for the current session. This is not saved.
+
+With it off, the BACK / BLANK / NEXT panel disappears and the clock and lights use that space. PerfectCue USB keys and the PerfectCue COM port are also ignored.
+
+### Progress bar
+
+A bar under the clock shows how far the talk has gone:
+- **Green** covers the time before the sum-up point, and **yellow** covers the sum-up period. Both are sized from the Limitimer's own total and sum-up times, so they line up with when the lights change.
+- **The red end** fills as overtime builds. By default its length equals 15% of the total time; change that with `progress_overtime_scale`.
+- **The bar fills in full color** as time passes, and a **white marker** shows the current position. The marker blinks once overtime runs past the end of the bar.
+
+Turn the bar on or off in **Settings**, with `"progress_bar"` in `config.json`, or live with the **G** key. It's hidden when the main display is set to time of day.
+
+## Mac version
+
+The same code runs on macOS. A Mac app has to be built on a Mac (or on GitHub's Macs, see below). It can't be produced from Windows.
+
+### Build it on your Mac
+1. Install Python 3.10 or newer from python.org.
+2. In Terminal, run `bash build_mac.sh` from this folder.
+3. The `dist` folder then contains:
+   - **Czechit Clock.app**: the clock. Drag it to Applications.
+   - **CzechitClockConsole**: the same program for Terminal (`./CzechitClockConsole --list-ports`, `--replay samples/...`).
+   - **RS485Capture**: the bus capture tool. Double-click it to open it in Terminal.
+
+The app is built for the Mac you build on: Apple Silicon or Intel.
+
+### Or let GitHub build it, with no Mac needed
+Put this folder in a GitHub repository. Then open **Actions → Build Czechit Clock → Run workflow**. A few minutes later, download the **Windows**, **Mac Apple Silicon** and **Mac Intel** builds under *Artifacts*. The workflow is in `.github/workflows/build.yml`.
+
+### Mac notes
+- **Settings file:** the app keeps `config.json`, its log and its window position in `~/Library/Application Support/Czechit Clock/`. The first launch creates the folder from the defaults.
+- **Serial ports** are named like `/dev/cu.usbserial-110` or `/dev/cu.wchusbserial110` instead of COM numbers. Pick them in **Settings** (S) as on Windows. If the Waveshare (CH343) doesn't show up, install WCH's macOS driver (`CH34xSER_MAC`) from wch-ic.com.
+- **First launch:** self-built apps aren't signed by Apple. The build script clears the download-quarantine flag. If macOS still blocks the app, right-click it and choose **Open** once.
+- **Quitting:** **Cmd+Q** works as well as Ctrl+Q. Fullscreen uses macOS's own fullscreen, so the menu bar and Dock stay hidden.
+- **PerfectCue USB keys:** these work while the clock window has focus. The `"global"` option (catching keys when another app is in front) is Windows-only.
+
+## Web control and presenter messages
+
+The clock runs a small web page, so you can control it from any **phone, tablet or laptop on the same network**.
+
+1. When the clock starts, the key-hint bar and the Settings panel show its address, for example `http://192.168.1.50:8080`.
+2. Open that address in any browser. The page offers:
+   - **Live:** a preview of what's on screen: time, lights, progress bar, cue tiles and the current message.
+   - **Message to presenter:** type a message or tap a preset; pick a color; choose to show it until cleared or for 10 s, 30 s or 1 min; and optionally make it **flash** or fill the **full screen**. Then **Send**, and **Clear** when done. A normal message appears in a band above the clock and the clock keeps running underneath it. **Full screen** replaces the clock until you clear it.
+   - **Display:** traffic lights, progress bar, stop at zero, PerfectCue, clock when no data, fullscreen, main display (remaining, elapsed or time of day), background color, and which output to use.
+   - **Inputs:** Limitimer and PerfectCue port and baud, port rescan, and **Save all settings**.
+3. Changes apply immediately. **Save all settings** makes them the defaults for the next start.
+
+To change the message presets, edit `display.message_presets` in `config.json`.
+
+**Security:** the page is open to anyone on the same network. To require a login, set `"web": {"password": "something"}` (any user name works). To change the port, set `web.port`; to switch the page off, set `web.enabled: false` or start with `--no-web`.
+
+**Firewall:** if the clock PC answers ping but the page won't load from another device, Windows Firewall is blocking port 8080. `build_exe.bat` offers to add the rule for you. To add it by hand, open Command Prompt **as administrator** and run:
+```
+netsh advfirewall firewall add rule name="Czechit Clock web" dir=in action=allow protocol=TCP localport=8080 profile=any
+```
+The rule is for the port, not the .exe, so it keeps working after you rebuild. Change `8080` if you changed `web.port`. Always type `http://` in front of the address.
+
+## Time of day when there's no timer data
+
+If no Limitimer data arrives, because the timer is unplugged, switched off or still connecting, the clock shows the **time of day** with a small "no timer data" note. It doesn't sit on a dead clock or a red warning. The countdown comes back as soon as data arrives. This is on by default. Switch it in Settings with **No timer data**, on the web page with **Clock when no data**, or with `display.idle_show_clock` in `config.json`.
+
+## Less clutter: switch text items on and off
+
+Each piece of text on the clock can be shown or hidden:
+
+| Item | Where on screen |
+|---|---|
+| **Field label** | top left: TIME REMAINING / ELAPSED / TIME OF DAY |
+| **Program** | top center: PROGRAM 1 … SESSION |
+| **Time of day** | top right |
+| **Total time**, **Sum-up**, **Elapsed** | the row under the clock |
+| **Status notes** | "no timer data", "WAITING FOR TIMER" |
+
+There are four ways to switch them:
+- **Web page → Text on screen:** a switch for each item, plus **Minimal (clock only)** and **Show everything** buttons.
+- **T key:** hides or shows all text at once. Each item's own setting is kept for when you switch back.
+- **Settings (S) → On-screen text:** the same all-on/all-off switch.
+- **`config.json`:** set `display.text` and `display.show_text`. **Save all settings** on the web page writes your choices here.
+
+When the whole top row (label, program and time of day) is off, the clock grows into that space.
+
+## NEXT / BACK animation
+
+- **Every press flashes, even quick repeats.** Each press restarts the tile with a short white flash, so two or three fast clicks show as two or three separate flashes.
+- **The direction is visible.** **NEXT** fills in from left to right with chevrons sweeping right. **BACK** fills in from right to left with chevrons sweeping left. The tile then holds and fades out over `cue_flash_seconds` (1.4 s by default).
+- **Turning it off:** `"cue_animation": false` gives the plain solid flash. The flash still restarts on every press.
+- **Web preview:** the preview on the web page shows the same direction and repeat flashes.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `czechit_clock.py` | the clock (display, serial decoders, settings, web server) |
+| `webui.py` | the web control page |
+| `rs485_capture.py` | the RS485Capture tool |
+| `config.json` | default settings, copied to `dist\config.json` on the first build |
+| `build_exe.bat` / `build_mac.sh` | local builds; `.github/workflows/build.yml` builds on GitHub |
+| `LIMITIMER_RJ45_PROTOCOL.md` | the decoded Limitimer and PerfectCue bus formats |
+| `samples/` | real PRO-2000 captures for `--replay`, plus pinout pictures |
+
+## License
+
+Copyright © 2026 Czechit Productions LLC. All rights reserved. See `LICENSE`.

@@ -1,0 +1,46 @@
+# Builds Windows + Mac versions on GitHub's machines. Push this folder to a GitHub repo,
+# then Actions -> "Build Czechit Clock" -> Run workflow; download the results under "Artifacts".
+name: Build Czechit Clock
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: |
+          python -m PyInstaller --noconfirm --onefile --noconsole --name CzechitClock czechit_clock.py
+          python -m PyInstaller --noconfirm --onefile --console  --name CzechitClockConsole czechit_clock.py
+          python -m PyInstaller --noconfirm --onefile --console  --name RS485Capture rs485_capture.py
+          copy config.json dist\config.json
+          xcopy samples dist\samples\ /E /I /Y
+      - uses: actions/upload-artifact@v4
+        with: { name: Czechit_Clock_windows, path: dist/ }
+
+  mac:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-14, arch: apple-silicon }   # M1/M2/M3/M4
+          - { os: macos-13, arch: intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: PYTHON=python bash build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Czechit_Clock_mac_${{ matrix.arch }}
+          path: |
+            dist/CzechitClockConsole
+            dist/RS485Capture
+            dist/config.json
+            dist/samples
+            Czechit_Clock_mac_*.zip

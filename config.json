@@ -1,0 +1,185 @@
+{
+  "_help": "Edit and restart. Run 'CzechitClockConsole.exe --list-ports' to find COM numbers. display.index: 0 = main monitor, 1 = second output (HDMI), etc.",
+  "_timer": "Limitimer. RJ45 direct (Waveshare on the signal-light jack) = 19200. TP-2000X adapter = 9600. protocol: auto | rs485 | ascii",
+  "timer": {
+    "enabled": true,
+    "port": "COM3",
+    "baud": 19200,
+    "protocol": "auto"
+  },
+  "_perfectcue": "Master switch. false = timer only: the BACK/BLANK/NEXT panel is hidden (the clock gets bigger) and PerfectCue keys/port are ignored. Also in Settings (S) or live with the P key.",
+  "perfectcue": {
+    "enabled": true
+  },
+  "cue": {
+    "enabled": false,
+    "port": "COM4",
+    "baud": 19200,
+    "protocol": "auto",
+    "blank_mode": "auto"
+  },
+  "_cue_keys": "PerfectCue as a USB keyboard: plug its 2nd USB port into this PC. Keys = PerfectCue factory defaults (change both here and in DSAN's CueLightProgrammer if you remap). global=true catches the keys even when another program has focus (Windows).",
+  "cue_keys": {
+    "enabled": true,
+    "global": false,
+    "forward": [
+      "right"
+    ],
+    "back": [
+      "left"
+    ],
+    "blank": [
+      "b"
+    ]
+  },
+  "display": {
+    "index": 1,
+    "_mode": "window = normal movable/resizable window (remembers where you left it) | fullscreen = fills display.index. F11 / double-click switches live.",
+    "mode": "window",
+    "window_size": [
+      1280,
+      720
+    ],
+    "always_on_top": false,
+    "topmost_when_fullscreen": true,
+    "_exclusive_fullscreen": "false = borderless fullscreen (recommended, no flicker when switching). true = classic exclusive fullscreen",
+    "exclusive_fullscreen": false,
+    "fps": 30,
+    "hide_cursor": true,
+    "_primary_field": "remaining | elapsed | clock  (M key cycles live)",
+    "primary_field": "remaining",
+    "show_secondary_times": true,
+    "show_time_of_day": true,
+    "time_of_day_24h": false,
+    "show_cue_panel": true,
+    "_panel_backgrounds": "false = no dark tiles behind BACK/BLANK/NEXT and the lights (cleaner over a chroma key)",
+    "panel_backgrounds": true,
+    "_traffic_lights": "mirror the Limitimer's green / yellow / red lights. position: right | left.  L key toggles live",
+    "traffic_lights": true,
+    "traffic_lights_position": "right",
+    "lamp_glow": true,
+    "_progress_bar": "Green -> yellow -> red bar under the clock, zones sized from the Limitimer total and sum-up time; the red end-cap fills with overtime (length = progress_overtime_scale x total). G key toggles live.",
+    "progress_bar": true,
+    "progress_overtime_scale": 0.15,
+    "color_time_by_lights": true,
+    "_stop_at_zero": "true = main clock holds 00:00 in red and a small OVER box keeps counting (-00:37). false = main clock itself shows -00:37.  Z key toggles live",
+    "stop_at_zero": true,
+    "show_overtime": true,
+    "overtime_blink": false,
+    "_background_presets": "K key cycles through these: black, chroma green, chroma blue, magenta",
+    "background_presets": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        177,
+        64
+      ],
+      [
+        0,
+        71,
+        187
+      ],
+      [
+        255,
+        0,
+        255
+      ]
+    ],
+    "cue_flash_seconds": 1.4,
+    "flash_background_on_cue": false,
+    "signal_timeout_seconds": 3.0,
+    "font": [
+      "bahnschrift",
+      "segoeuisemibold",
+      "segoeui",
+      "arial"
+    ],
+    "colors": {
+      "_background": "set to your key colour, e.g. [0,177,64] chroma green or [0,71,187] chroma blue",
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "idle": [
+        235,
+        235,
+        235
+      ],
+      "green": [
+        0,
+        220,
+        90
+      ],
+      "yellow": [
+        255,
+        196,
+        0
+      ],
+      "red": [
+        255,
+        45,
+        45
+      ],
+      "dim": [
+        70,
+        70,
+        70
+      ],
+      "label": [
+        140,
+        140,
+        140
+      ],
+      "panel": [
+        22,
+        22,
+        22
+      ],
+      "lamp_off": [
+        38,
+        38,
+        38
+      ]
+    },
+    "idle_show_clock": true,
+    "message_presets": [
+      "WRAP UP",
+      "1 MINUTE",
+      "5 MINUTES",
+      "SLOW DOWN",
+      "SPEAK UP",
+      "TAKE QUESTIONS",
+      "MIC CHECK",
+      "LOOK AT CAMERA"
+    ],
+    "show_text": true,
+    "_text": "Which text items are drawn: label = TIME REMAINING (top left), program = PROGRAM 1 (top centre), clock = time of day (top right), total / sumup / elapsed = row under the clock, notes = 'no timer data' / 'WAITING FOR TIMER'. show_text=false hides them all (T key).",
+    "text": {
+      "label": true,
+      "program": true,
+      "clock": true,
+      "total": true,
+      "sumup": true,
+      "elapsed": true,
+      "notes": true
+    },
+    "cue_animation": true,
+    "_cue_animation": "NEXT wipes left->right, BACK right->left; every press restarts it (quick repeats flash again). false = plain solid flash."
+  },
+  "_strict_checksum": "true = drop messages whose checksum doesn't match (turn on once you've confirmed your hardware checksums are clean)",
+  "strict_checksum": false,
+  "log_raw": false,
+  "_cue": "PerfectCue serial. RJ45 direct (Waveshare on the cue light's RJ45: pin 3 -> A+, pin 2 -> B-, pin 4 -> GND, never pins 1/8) = 19200. TP-2000X-PC adapter = 9600.",
+  "_cue_blank_mode": "auto = follow the cue light's 2F/3F if it ever sends 2F, else each BLANK press toggles | follow | toggle",
+  "_web": "Web control page: open http://<this computer's IP>:8080 on any phone/tablet/laptop on the same network. Set a password to require a login (any user name).",
+  "web": {
+    "enabled": true,
+    "port": 8080,
+    "password": ""
+  }
+}

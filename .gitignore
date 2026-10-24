@@ -1,0 +1,12 @@
+# build output
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+*.zip
+# local/runtime files
+*.log
+window_state.json
+capture_*.txt
+.DS_Store
