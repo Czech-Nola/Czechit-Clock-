@@ -52,6 +52,8 @@
     "show_time_of_day": true,
     "time_of_day_24h": false,
     "show_cue_panel": true,
+    "_cue_panel_scale": "size of the PerfectCue BACK / BLANK / NEXT buttons: 1.0 = normal, 0.5 = half, 2.5 = largest. [ and ] keys, Settings (S) or the web page change it live.",
+    "cue_panel_scale": 1.0,
     "_panel_backgrounds": "false = no dark tiles behind BACK/BLANK/NEXT and the lights (cleaner over a chroma key)",
     "panel_backgrounds": true,
     "_traffic_lights": "mirror the Limitimer's green / yellow / red lights. position: right | left.  L key toggles live",

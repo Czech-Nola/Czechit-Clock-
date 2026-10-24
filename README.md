@@ -77,7 +77,7 @@ You can still edit `config.json` by hand. `CzechitClockConsole.exe --list-ports`
 - **F10** moves the clock to the next display.
 - **Always on top** in window mode: set `always_on_top: true`. This is handy for a small clock in the corner of an operator screen.
 
-**Keys:** `S` / `F2` / right-click opens Settings · `F11`/`Alt+Enter`/double-click switches window and fullscreen · `Esc` leaves fullscreen · `F10` next display · `Ctrl+Q` quit · `H` key hints · `D` debug overlay (port status, last raw messages, checksum errors) · `M` changes the main field · `K` background colour · `L` traffic lights on/off · `Z` stop at zero on/off · `P` PerfectCue on/off · `G` progress bar on/off · `T` all on-screen text on/off. The web control address is shown in the hint bar (press `H`).
+**Keys:** `S` / `F2` / right-click opens Settings · `F11`/`Alt+Enter`/double-click switches window and fullscreen · `Esc` leaves fullscreen · `F10` next display · `Ctrl+Q` quit · `H` key hints · `D` debug overlay (port status, last raw messages, checksum errors) · `M` changes the main field · `K` background colour · `L` traffic lights on/off · `Z` stop at zero on/off · `P` PerfectCue on/off · `G` progress bar on/off · `[` / `]` PerfectCue buttons smaller / bigger · `T` all on-screen text on/off. The web control address is shown in the hint bar (press `H`).
 
 ### Traffic lights, overtime and chroma key
 
@@ -181,6 +181,14 @@ To use the clock without a PerfectCue, turn the PerfectCue off. You can do this 
 - Press **P** to switch it live for the current session. This is not saved.
 
 With it off, the BACK / BLANK / NEXT panel disappears and the clock and lights use that space. PerfectCue USB keys and the PerfectCue COM port are also ignored.
+
+### PerfectCue button size
+
+The BACK / BLANK / NEXT buttons can be scaled from **50 %** to **250 %** of their normal size. The clock gives up or takes the space it needs, and the labels shrink automatically if a tile gets too narrow. The panel never takes more than 45 % of the screen height.
+- **`[` / `]` keys:** smaller / bigger, live.
+- **Settings (S) → PerfectCue buttons**, saved to `config.json`.
+- **Web page → Display → PerfectCue button size** slider, live. **Save all settings** keeps it.
+- **`config.json`:** `display.cue_panel_scale` (1.0 = normal).
 
 ### Progress bar
 

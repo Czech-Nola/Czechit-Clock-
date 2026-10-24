@@ -144,6 +144,8 @@ WEB_UI = r"""<!doctype html>
       <div class="tg" data-key="idle_clock"><span>Clock when no data</span><span class="knob"></span></div>
       <div class="tg" data-key="fullscreen"><span>Fullscreen</span><span class="knob"></span></div>
     </div>
+    <label class="small">PerfectCue button size <b id="cueScaleVal">100 %</b></label>
+    <div class="row"><input type="range" id="cueScale" min="50" max="250" step="5" value="100" style="flex:1"></div>
     <label class="small">Main display</label>
     <div class="seg" id="primary">
       <button data-v="remaining">Remaining</button><button data-v="elapsed">Elapsed</button><button data-v="clock">Time of day</button>
@@ -297,6 +299,8 @@ function render(s){
   // controls (don't fight the user while they interact)
   for (const k of ["lights","bar","stop","perfectcue","idle_clock","fullscreen"]){
     const el=document.querySelector(`.tg[data-key="${k}"]`); if(el) el.classList.toggle("on", !!st[k]); }
+  const cs=$("#cueScale");
+  if (document.activeElement!==cs){ cs.value=Math.round(st.cue_scale*100); $("#cueScaleVal").textContent=cs.value+" %"; }
   document.querySelectorAll("#primary button").forEach(b=>b.classList.toggle("sel", b.dataset.v===st.primary));
   const bgc=$("#bgColors");
   if (bgc.childElementCount!==st.bg_presets.length){ bgc.innerHTML="";
@@ -319,6 +323,8 @@ async function poll(){
   try{ const r=await fetch("api/state",{cache:"no-store"}); if(r.status===401){location.reload();return;} render(await r.json()); }
   catch(e){ $("#dot").classList.remove("on"); $("#conn").textContent="not connected – is Czechit Clock running?"; }
 }
+$("#cueScale").addEventListener("input", e=>{ $("#cueScaleVal").textContent=e.target.value+" %";
+  cmd({cmd:"set",key:"cue_scale",value:e.target.value/100}); });
 poll(); setInterval(poll, 400);
 </script>
 </body>
