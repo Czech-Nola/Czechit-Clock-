@@ -44,7 +44,8 @@ WEB_UI = r"""<!doctype html>
   .pv-msg{display:none;margin:6px 0 2px;padding:8px 10px;border:2px solid #444;border-radius:8px;font-weight:700;text-align:center;font-size:18px;white-space:pre-wrap}
   .pv-msg.show{display:block}
   .cues{display:flex;gap:6px;margin-top:8px}
-  .cues span{flex:1;text-align:center;padding:6px 0;border-radius:8px;background:#1e1e1e;color:#5c5c5c;font-weight:800;font-size:12px}
+  .cues span{flex:2;text-align:center;padding:6px 0;border-radius:8px;background:#1e1e1e;color:#5c5c5c;font-weight:800;font-size:12px}
+  .cues .blank{flex:1}
   .cues .blank.on{background:var(--yellow);color:#000}
   .cues .next.go{animation:wipeR 1.4s ease-out forwards;background:linear-gradient(var(--green),var(--green)) no-repeat left/0% 100%,#1e1e1e;color:#000}
   .cues .back.go{animation:wipeL 1.4s ease-out forwards;background:linear-gradient(var(--red),var(--red)) no-repeat right/0% 100%,#1e1e1e;color:#000}
@@ -141,6 +142,7 @@ WEB_UI = r"""<!doctype html>
       <div class="tg" data-key="bar"><span>Progress bar</span><span class="knob"></span></div>
       <div class="tg" data-key="stop"><span>Stop at zero</span><span class="knob"></span></div>
       <div class="tg" data-key="perfectcue"><span>PerfectCue</span><span class="knob"></span></div>
+      <div class="tg" data-key="blank_btn"><span>BLANK button</span><span class="knob"></span></div>
       <div class="tg" data-key="idle_clock"><span>Clock when no data</span><span class="knob"></span></div>
       <div class="tg" data-key="fullscreen"><span>Fullscreen</span><span class="knob"></span></div>
     </div>
@@ -297,7 +299,8 @@ function render(s){
   $("#msgNow").textContent = m.text ? ("On screen: “"+m.text+"”" + (m.remaining? "  ·  "+Math.ceil(m.remaining)+" s left":"")) : "No message on screen";
   $("#stTimer").textContent = t.port_status || "off"; $("#stCue").textContent = st.perfectcue ? (c.port_status||"USB keys") : "off";
   // controls (don't fight the user while they interact)
-  for (const k of ["lights","bar","stop","perfectcue","idle_clock","fullscreen"]){
+  document.querySelector("#cues .blank").style.display = st.blank_btn ? "" : "none";
+  for (const k of ["lights","bar","stop","perfectcue","blank_btn","idle_clock","fullscreen"]){
     const el=document.querySelector(`.tg[data-key="${k}"]`); if(el) el.classList.toggle("on", !!st[k]); }
   const cs=$("#cueScale");
   if (document.activeElement!==cs){ cs.value=Math.round(st.cue_scale*100); $("#cueScaleVal").textContent=cs.value+" %"; }

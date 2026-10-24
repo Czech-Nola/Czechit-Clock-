@@ -15,11 +15,14 @@ jobs:
         with: { python-version: "3.12" }
       - run: python -m pip install -r requirements.txt pyinstaller
       - run: |
-          python -m PyInstaller --noconfirm --onefile --noconsole --name CzechitClock czechit_clock.py
-          python -m PyInstaller --noconfirm --onefile --console  --name CzechitClockConsole czechit_clock.py
-          python -m PyInstaller --noconfirm --onefile --console  --name RS485Capture rs485_capture.py
-          copy config.json dist\config.json
-          xcopy samples dist\samples\ /E /I /Y
+          python -m PyInstaller --noconfirm --onedir --noconsole --name CzechitClock czechit_clock.py || exit /b 1
+          python -m PyInstaller --noconfirm --onedir --console --name CzechitClockConsole --distpath build\_parts --workpath build\_wc czechit_clock.py || exit /b 1
+          python -m PyInstaller --noconfirm --onedir --console --name RS485Capture --distpath build\_parts --workpath build\_wr rs485_capture.py || exit /b 1
+          xcopy /e /i /y /q build\_parts\CzechitClockConsole dist\CzechitClock || exit /b 1
+          xcopy /e /i /y /q build\_parts\RS485Capture dist\CzechitClock || exit /b 1
+          xcopy /e /i /y /q samples dist\CzechitClock\samples || exit /b 1
+          copy config.json dist\CzechitClock\config.json || exit /b 1
+        shell: cmd
       - uses: actions/upload-artifact@v4
         with: { name: Czechit_Clock_windows, path: dist/ }
 

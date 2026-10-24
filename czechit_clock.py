@@ -61,7 +61,7 @@ except ImportError:  # simulator still works without pyserial
     list_ports = None
 
 APP_NAME = "Czechit Clock"
-VERSION = "1.12"
+VERSION = "1.13"
 
 
 def _in_mac_bundle() -> bool:
@@ -120,6 +120,7 @@ DEFAULT_CONFIG = {
         "time_of_day_24h": False,
         "show_cue_panel": True,
         "cue_panel_scale": 1.0,            # size of the BACK / BLANK / NEXT buttons, 0.5 - 2.5 ([ / ] keys)
+        "show_blank": True,                # BLANK button (half width) between BACK and NEXT
         "panel_backgrounds": True,
         "traffic_lights": True,
         "traffic_lights_position": "right",
@@ -969,7 +970,7 @@ class SettingsPanel:
     ROWS = [("timer_port", "Limitimer port"), ("timer_baud", "Limitimer baud"),
             ("perfectcue", "PerfectCue"),
             ("cue_port", "PerfectCue port"), ("cue_baud", "PerfectCue baud"),
-            ("cue_scale", "PerfectCue buttons"),
+            ("cue_scale", "PerfectCue buttons"), ("blank_btn", "BLANK button"),
             ("background", "Background"), ("lights", "Traffic lights"), ("bar", "Progress bar"),
             ("stop", "Stop at zero"), ("idle", "No timer data"), ("text", "On-screen text"),
             ("mode", "Start in"), ("display", "Display")]
@@ -990,6 +991,7 @@ class SettingsPanel:
             "text": r.show_text,
             "perfectcue": r.cue_enabled,
             "cue_scale": r.cue_scale,
+            "blank_btn": r.show_blank,
             "mode": "fullscreen" if r.fullscreen else "window",
             "display": r.display_index,
         }
@@ -1024,7 +1026,7 @@ class SettingsPanel:
             pres = self.r.bg_presets
             i = pres.index(dr[key]) if dr[key] in pres else -1
             dr[key] = pres[(i + step) % len(pres)]
-        elif key in ("lights", "stop", "perfectcue", "bar", "idle", "text"):
+        elif key in ("lights", "stop", "perfectcue", "bar", "idle", "text", "blank_btn"):
             dr[key] = not dr[key]
         elif key == "cue_scale":
             dr[key] = step_cue_scale(dr[key], step)
@@ -1057,6 +1059,8 @@ class SettingsPanel:
             return "ON" if dr[key] else "OFF"
         if key == "cue_scale":
             return f"{round(dr[key] * 100)} %"
+        if key == "blank_btn":
+            return "SHOWN (half width)" if dr[key] else "HIDDEN"
         if key == "mode":
             return "FULLSCREEN" if dr[key] == "fullscreen" else "WINDOW"
         if key == "display":
@@ -1103,6 +1107,7 @@ class SettingsPanel:
         r.idle_clock = r.cfg["display"]["idle_show_clock"] = dr["idle"]
         r.show_text = r.cfg["display"]["show_text"] = dr["text"]
         r.set_cue_scale(dr["cue_scale"])
+        r.show_blank = r.cfg["display"]["show_blank"] = dr["blank_btn"]
         if dr["perfectcue"] != r.cue_enabled:
             r.set_cue_enabled(dr["perfectcue"])
         r.cfg["display"]["mode"] = dr["mode"]
@@ -1225,7 +1230,7 @@ class SettingsPanel:
                 pg.draw.rect(r.screen, self.draft[key], sw, border_radius=4)
                 pg.draw.rect(r.screen, (120, 120, 120), sw, 1, border_radius=4)
             r.text(txt, fs, col, center=(vbox.centerx, cy))
-            if key in ("cue_port", "cue_baud", "cue_scale") and not self.draft["perfectcue"]:
+            if key in ("cue_port", "cue_baud", "cue_scale", "blank_btn") and not self.draft["perfectcue"]:
                 r.text("(ignored - PerfectCue OFF)", small, c["label"], midleft=(vbox.right + 20, cy))
             elif key in ("timer_port", "cue_port") and self.draft[key]:
                 s_txt, s_col = self._status(key)
@@ -1374,6 +1379,7 @@ class Renderer:
         self.stop_at_zero = bool(self.d.get("stop_at_zero", True))
         self.show_progress = bool(self.d.get("progress_bar", True))
         self.cue_scale = clamp_cue_scale(self.d.get("cue_panel_scale", 1.0))
+        self.show_blank = bool(self.d.get("show_blank", True))
         self.idle_clock = bool(self.d.get("idle_show_clock", True))
         self.show_text = bool(self.d.get("show_text", True))
         txt = dict(self.d.get("text") or {})
@@ -1807,50 +1813,47 @@ class Renderer:
                     self.text(lab, 34 * u, c["label"], midright=(cx2 - int(12 * u), y))
                     self.text(val, 58 * u, c["idle"] if timer_ok else c["dim"], midleft=(cx2 + int(12 * u), y))
 
-        # ---- cue panel: BACK / BLANK / NEXT
+        # ---- cue panel: BACK / BLANK / NEXT  (BLANK optional, half the width of the others)
         if show_panel:
             top = H - panel_h
             gap = int(20 * u)
-            boxes = ["back", "blank", "next"]
-            bw = (W - 2 * pad - gap * (len(boxes) - 1)) // len(boxes)
             bh = panel_h - int(30 * u)
+            span = W - 2 * pad
+            if self.show_blank:                    # widths 2 : 1 : 2
+                unit = (span - 2 * gap) / 5.0
+                widths = [("back", int(unit * 2)), ("blank", int(unit)), ("next", int(unit * 2))]
+            else:
+                half = (span - gap) // 2
+                widths = [("back", half), ("next", half)]
+            bw = widths[0][1]
             # su = the panel's own size unit: scales with cue_panel_scale, then shrinks if the
             # label + arrow would not fit the tile width (narrow windows, very large scale)
             su = panel_h / 170.0
             need = self.font(60 * su).size("NEXT")[0] + 54 * su
             if need > bw * 0.85:
                 su *= bw * 0.85 / need
-            for i, kind in enumerate(boxes):
-                rect = pg.Rect(pad + i * (bw + gap), top, bw, bh)
+            x = pad
+            for kind, w in widths:
+                rect = pg.Rect(x, top, w, bh)
+                x += w + gap
                 if kind in ("next", "back"):
                     at = fwd_at if kind == "next" else rev_at
                     age = (now - at) if at and now - at < flash else None
                     self._draw_cue_tile(rect, kind, age, flash, su, panel_bg)
                     continue
-                lit = {"back": rev_lit, "next": fwd_lit, "blank": blank}[kind]
-                hue = {"back": c["red"], "next": c["green"], "blank": c["yellow"]}[kind]
-                if lit:
-                    pg.draw.rect(self.screen, hue, rect, border_radius=int(18 * su))
+                # BLANK: solid yellow while blank is on
+                rad = int(18 * su)
+                if blank:
+                    pg.draw.rect(self.screen, c["yellow"], rect, border_radius=rad)
                 elif panel_bg:
-                    pg.draw.rect(self.screen, c["panel"], rect, border_radius=int(18 * su))
+                    pg.draw.rect(self.screen, c["panel"], rect, border_radius=rad)
                 else:
-                    pg.draw.rect(self.screen, c["dim"], rect, max(2, int(3 * su)), border_radius=int(18 * su))
-                fg = (0, 0, 0) if lit else c["dim"]
-                cy = rect.centery
-                if kind == "blank":
-                    self.text("BLANK", 60 * su, fg, center=rect.center)
-                    continue
-                tri = int(34 * su)
-                label = "NEXT" if kind == "next" else "BACK"
-                lw = self.font(60 * su).size(label)[0]
-                lx = rect.centerx - (lw + tri + int(20 * su)) // 2
-                if kind == "back":
-                    pg.draw.polygon(self.screen, fg, [(lx, cy), (lx + tri, cy - tri), (lx + tri, cy + tri)])
-                    self.text(label, 60 * su, fg, midleft=(lx + tri + int(20 * su), cy))
-                else:
-                    self.text(label, 60 * su, fg, midleft=(lx, cy))
-                    ax = lx + lw + int(20 * su)
-                    pg.draw.polygon(self.screen, fg, [(ax + tri, cy), (ax, cy - tri), (ax, cy + tri)])
+                    pg.draw.rect(self.screen, c["dim"], rect, max(2, int(3 * su)), border_radius=rad)
+                fs = 60 * su
+                tw = self.font(fs).size("BLANK")[0]
+                if tw > w * 0.85:                  # half-width tile: shrink the word, not the panel
+                    fs *= w * 0.85 / tw
+                self.text("BLANK", fs, (0, 0, 0) if blank else c["dim"], center=rect.center)
             if self.cfg["cue"]["enabled"] and not cue_seen:
                 self.text("no PerfectCue data yet  (serial or USB keys)", 26 * u, c["dim"],
                           midtop=(W // 2, top + bh + int(2 * u)))
@@ -1926,6 +1929,8 @@ class Renderer:
                 self.set_cue_enabled(bool(val))
             elif key == "cue_scale":
                 self.set_cue_scale(val)
+            elif key == "blank_btn":
+                self.show_blank = self.cfg["display"]["show_blank"] = bool(val)
             elif key == "primary" and val in FIELDS:
                 self.primary = self.cfg["display"]["primary_field"] = val
             elif key == "background" and isinstance(val, (list, tuple)) and len(val) == 3:
@@ -2012,7 +2017,7 @@ class Renderer:
                     "next_count": fwd_n, "back_count": rev_n},
             "settings": {"lights": self.show_lights, "bar": self.show_progress, "stop": self.stop_at_zero,
                          "perfectcue": self.cue_enabled, "idle_clock": self.idle_clock,
-                         "cue_scale": self.cue_scale,
+                         "cue_scale": self.cue_scale, "blank_btn": self.show_blank,
                          "show_text": self.show_text, "text": dict(self.text_opts),
                          "text_items": TEXT_ITEMS,
                          "primary": self.primary, "fullscreen": self.fullscreen,

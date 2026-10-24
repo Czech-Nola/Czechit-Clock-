@@ -37,11 +37,17 @@ Both run at **19200 8N1**. The Waveshare's RXD LED should flicker; if it is lit 
 - The **PRO-2000RM** rackmount Limitimer has the same ASCII protocol on its own RS-232 port.
 - The PerfectCue can also be read as a **USB keyboard** with no adapter at all (section 8).
 
-## 2. Build the .exe (once, on any Windows PC)
+## 2. Build (once, on any Windows PC)
 
 1. Install Python 3.10 or newer (3.14 works) from python.org and tick **Add python.exe to PATH**.
 2. Double-click `build_exe.bat`.
-3. Copy the `dist` folder to the show PC. You don't need Python on the show PC.
+3. Copy the whole **`dist\CzechitClock`** folder to the show PC. You don't need Python on the show PC.
+
+The build is a **folder**, not a single .exe: `CzechitClock.exe`, `CzechitClockConsole.exe` and `RS485Capture.exe` share the `_internal` folder next to them, and `config.json` lives in the same folder. Single-file builds unpack themselves on every start, which antivirus often mistakes for malware; the folder build avoids most of those false alarms and starts faster. Rebuilding keeps your `config.json` and window position. If you had the older single-file build, its `dist\config.json` is carried into the new folder on the first build.
+
+**GitHub build:** Actions → **Build Czechit Clock** → **Run workflow**, then download **Czechit_Clock_windows** under *Artifacts*. Its `config.json` has the default settings, so keep your own when you update the show PC.
+
+**If Windows Defender still flags it:** Windows Security → Protection history → **Allow on device**, or add the program folder as an exclusion. You can also report the file to Microsoft as a false positive at microsoft.com/wdsi/filesubmission.
 
 To run without building: `pip install -r requirements.txt` (this installs pygame-ce, the maintained fork of pygame, which has packages for current Python versions), then `python czechit_clock.py`.
 
@@ -64,7 +70,7 @@ You can still edit `config.json` by hand. `CzechitClockConsole.exe --list-ports`
 
 - **Main time** (remaining, elapsed or time of day). Its color follows the Limitimer's green/yellow/red lights. It turns grey with **TIMER SIGNAL LOST** if data stops for 3 seconds.
 - **Program / Session** that is selected on the Limitimer.
-- **BACK / BLANK / NEXT** tiles that light when the PerfectCue fires. BLANK stays lit until blank is turned off.
+- **BACK / BLANK / NEXT** tiles that light when the PerfectCue fires. BLANK is half width and optional, and stays lit until blank is turned off.
 - A **yellow border flash** when the Limitimer sends BEEP.
 
 ### Window or fullscreen
@@ -190,6 +196,8 @@ The BACK / BLANK / NEXT buttons can be scaled from **50 %** to **250 %** of thei
 - **Web page → Display → PerfectCue button size** slider, live. **Save all settings** keeps it.
 - **`config.json`:** `display.cue_panel_scale` (1.0 = normal).
 
+**BLANK button:** BLANK sits between BACK and NEXT at **half their width**. If you don't use blank, hide it and BACK and NEXT each take half the panel. Switch it in **Settings (S) → BLANK button**, on the web page under **Display → BLANK button**, or with `display.show_blank` in `config.json`.
+
 ### Progress bar
 
 A bar under the clock shows how far the talk has gone:
@@ -283,7 +291,7 @@ When the whole top row (label, program and time of day) is off, the clock grows 
 | `czechit_clock.py` | the clock (display, serial decoders, settings, web server) |
 | `webui.py` | the web control page |
 | `rs485_capture.py` | the RS485Capture tool |
-| `config.json` | default settings, copied to `dist\config.json` on the first build |
+| `config.json` | default settings, copied into `dist\CzechitClock` on the first build |
 | `build_exe.bat` / `build_mac.sh` | local builds; `.github/workflows/build.yml` builds on GitHub |
 | `LIMITIMER_RJ45_PROTOCOL.md` | the decoded Limitimer and PerfectCue bus formats |
 | `samples/` | real PRO-2000 captures for `--replay`, plus pinout pictures |
