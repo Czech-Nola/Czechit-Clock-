@@ -31,8 +31,9 @@ Keys (on the clock window):
     G progress bar on/off (green -> yellow -> red, sized from total and sum-up time)
     [ / ]  PerfectCue BACK / BLANK / NEXT buttons smaller / bigger (50 - 250 %)
     T all on-screen text on/off (pick individual items on the web page or in config "text")
-    S / F2 / right-click   SETTINGS: pick COM ports, baud, background, display (saved to config.json)
-    Web control            http://<this PC>:8080  - every setting + presenter messages, from a phone/tablet
+    S / F2 / right-click   SETTINGS: pick COM ports, baud, background, display, web port (saved to config.json)
+    Web control            http://<this PC>:8080  - live mirror of this window, every setting and presenter
+                           messages, from a phone/tablet.  Port: Settings, the page itself, or web.port
     Right / Left / B       PerfectCue USB keystrokes: NEXT / BACK / BLANK (see "cue_keys" in config)
 """
 from __future__ import annotations
@@ -44,6 +45,7 @@ import json
 import queue
 import socket
 import logging
+import math
 import os
 import random
 import re
@@ -384,6 +386,12 @@ class ShowState:
         self.unknown = {"timer": 0, "cue": 0}
         self.raw = deque(maxlen=14)
         self.port_status = {}
+        # set whenever anything above changes, so the web push goes out at once
+        self.pulse = threading.Event()
+
+    def bump(self):
+        """Wake anything waiting for a state change (the web push)."""
+        self.pulse.set()
 
 
 TIME_KEYS = {"RTSTR": "remaining", "TTSTR": "total", "STSTR": "sumup"}
@@ -420,6 +428,7 @@ class Dispatcher:
             handled = (self._timer(body, now) if role == "timer" else self._cue(body, now))
             if not handled:
                 self.state.unknown[role] += 1
+        self.state.bump()
 
     # Limitimer, RJ45 direct ------------------------------------------------
     def limitimer_status(self, d: dict):
@@ -461,6 +470,7 @@ class Dispatcher:
                 st.over_device = None
                 st.zero_at = 0.0
             st.rem_secs = rem
+        st.bump()
 
     # Limitimer ------------------------------------------------------------
     def _timer(self, body: str, now: float) -> bool:
@@ -559,6 +569,7 @@ class Dispatcher:
                 st.blank = self._blank_after(st.blank, blank_state)
             extra = "" if blank_state is None else (" ON" if blank_state else " OFF")
             st.raw.append(f"{time.strftime('%H:%M:%S')} cue   {kind.upper()}{extra} ({source})")
+        self.state.bump()
 
     # PerfectCue -----------------------------------------------------------
     def _cue(self, body: str, now: float) -> bool:
@@ -600,6 +611,7 @@ class SerialLink(threading.Thread):
     def _status(self, text):
         with self.state.lock:
             self.state.port_status[self.role] = text
+        self.state.bump()
 
     def run(self):
         splitter = re.compile(r"[\r\n>]")
@@ -759,18 +771,130 @@ def local_ip() -> str:
         return "127.0.0.1"
 
 
+class StateHub(threading.Thread):
+    """Watches the clock and pushes every change straight out to the open event streams.
+    The serial threads set state.pulse, so a cue press or a new time leaves here at once;
+    a short tick in between keeps the countdown and the time of day moving."""
+
+    TICK = 0.1
+
+    def __init__(self, renderer, state: ShowState):
+        super().__init__(daemon=True, name="web-push")
+        self.r, self.state = renderer, state
+        self.clients: set[queue.Queue] = set()
+        self.lock = threading.Lock()
+        self.stop_evt = threading.Event()
+        self.watched = threading.Event()          # at least one page has the stream open
+        self.last_obj = None
+        self.last_json = None
+
+    def subscribe(self) -> queue.Queue:
+        q = queue.Queue(maxsize=16)
+        with self.lock:
+            self.clients.add(q)
+            self.watched.set()
+        if self.last_json is not None:
+            q.put_nowait(self.last_json)          # hand the newcomer the current picture
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            self.clients.discard(q)
+            if not self.clients:
+                self.watched.clear()
+
+    def _broadcast(self, data):
+        with self.lock:
+            clients = list(self.clients)
+        for q in clients:
+            try:
+                q.put_nowait(data)
+            except queue.Full:                    # a stuck client never holds up the show
+                try:
+                    q.get_nowait()
+                    q.put_nowait(data)
+                except (queue.Empty, queue.Full):
+                    pass
+
+    def stop(self):
+        self.stop_evt.set()
+        self.watched.set()
+        self.state.pulse.set()
+        self._broadcast(None)                     # tells the open streams to close
+
+    def run(self):
+        while not self.stop_evt.is_set():
+            if not self.watched.is_set():         # no page is listening: nothing to work out
+                self.watched.wait(1.0)
+                continue
+            self.state.pulse.clear()
+            try:
+                payload = self.r.web_state()
+            except Exception as e:  # noqa: BLE001 - never take the clock down
+                logging.debug("web push: %s", e)
+                self.state.pulse.wait(0.5)
+                continue
+            compare = {k: v for k, v in payload.items() if k != "now"}
+            if compare != self.last_obj:
+                self.last_obj = compare
+                self.last_json = json.dumps(payload)
+                self._broadcast(self.last_json)
+            self.state.pulse.wait(self.TICK)
+
+
 class WebControl(threading.Thread):
-    """Tiny HTTP server: GET / (control page), GET /api/state, GET /api/ports, POST /api/cmd.
-    Commands are queued and executed on the clock's own thread between frames."""
+    """Tiny HTTP server: GET / (control page), GET /api/events (live push), GET /api/state,
+    GET /api/ports, POST /api/cmd.  Commands are queued and executed on the clock's own
+    thread between frames."""
 
     def __init__(self, renderer, port: int, password: str = ""):
         super().__init__(daemon=True, name="web")
         self.r, self.port, self.password = renderer, int(port), password or ""
         self.httpd = None
+        self.hub = None
         self.error = None
 
+    # ---- the socket is opened here, on the caller's thread, so "port in use" is reported
+    def bind(self):
+        from http.server import ThreadingHTTPServer
+        self.hub = StateHub(self.r, self.r.state)
+        self.httpd = ThreadingHTTPServer(("0.0.0.0", self.port), self._handler())
+        self.httpd.daemon_threads = True
+        return self.httpd
+
+    def stop(self):
+        if self.hub is not None:
+            self.hub.stop()
+        if self.httpd is not None:
+            try:
+                self.httpd.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.httpd.server_close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def run(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        if self.httpd is None:
+            try:
+                self.bind()
+            except OSError as e:
+                self.error = str(e)
+                logging.warning("web control could not start on port %d: %s", self.port, e)
+                return
+        self.hub.start()
+        logging.info("web control on http://%s:%d/", local_ip(), self.port)
+        try:
+            self.httpd.serve_forever(poll_interval=0.5)
+        except OSError as e:
+            self.error = str(e)
+            logging.warning("web control stopped: %s", e)
+        finally:
+            self.hub.stop()
+
+    def _handler(self):
+        from http.server import BaseHTTPRequestHandler
         from webui import WEB_UI
         ctl = self
 
@@ -803,12 +927,46 @@ class WebControl(threading.Thread):
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _events(self):
+                """Server-sent events: one 'data:' line per change, for as long as the page is open."""
+                hub = ctl.hub
+                if hub is None:
+                    self._send(503, json.dumps({"ok": False, "error": "not ready"}))
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                q = hub.subscribe()
+                try:
+                    self.wfile.write(b"retry: 1000\n\n")
+                    self.wfile.flush()
+                    while not hub.stop_evt.is_set():
+                        try:
+                            data = q.get(timeout=15)
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")   # keeps proxies from timing out
+                            self.wfile.flush()
+                            continue
+                        if data is None:
+                            break
+                        self.wfile.write(b"data: " + data.encode("utf-8") + b"\n\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
+                    pass                                     # page closed / network dropped
+                finally:
+                    hub.unsubscribe(q)
+
             def do_GET(self):
                 if not self._auth():
                     return
                 path = self.path.split("?")[0].rstrip("/") or "/"
                 if path in ("/", "/index.html"):
                     self._send(200, WEB_UI, "text/html; charset=utf-8")
+                elif path == "/api/events":
+                    self._events()
                 elif path == "/api/state":
                     self._send(200, json.dumps(ctl.r.web_state()))
                 elif path == "/api/ports":
@@ -833,14 +991,7 @@ class WebControl(threading.Thread):
                 ctl.r.web_cmds.put(body)
                 self._send(200, json.dumps({"ok": True}))
 
-        try:
-            self.httpd = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
-            self.httpd.daemon_threads = True
-            logging.info("web control on http://%s:%d/", local_ip(), self.port)
-            self.httpd.serve_forever(poll_interval=0.5)
-        except OSError as e:
-            self.error = str(e)
-            logging.warning("web control could not start on port %d: %s", self.port, e)
+        return Handler
 
 
 # --------------------------------------------------------------------------- ports + settings
@@ -925,8 +1076,9 @@ def save_settings(cfg: dict, path: str | None):
     disp = raw.setdefault("display", {})
     raw.setdefault("perfectcue", {})["enabled"] = bool(cfg.get("perfectcue", {}).get("enabled", True))
     for k in ("traffic_lights", "stop_at_zero", "progress_bar", "idle_show_clock", "primary_field",
-              "show_text", "index", "mode"):
+              "show_text", "index", "mode", "cue_panel_scale", "show_blank"):
         disp[k] = cfg["display"][k]
+    raw.setdefault("web", {})["port"] = clamp_web_port(cfg.get("web", {}).get("port", DEFAULT_WEB_PORT))
     disp.setdefault("colors", {})["background"] = list(cfg["display"]["colors"]["background"])
     if "text" in cfg["display"]:
         disp["text"] = dict(cfg["display"]["text"])
@@ -937,6 +1089,25 @@ def save_settings(cfg: dict, path: str | None):
 
 BAUD_CHOICES = [9600, 19200, 38400, 57600, 115200, 4800, 2400]
 CUE_SCALES = [0.5, 0.6, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
+# < > in Settings steps through these; any other port can be typed in (Settings or web page)
+WEB_PORT_CHOICES = [80, 1080, 8000, 8080, 8081, 8088, 8090, 8800, 8888, 9000, 9090]
+DEFAULT_WEB_PORT = 8080
+
+
+def clamp_web_port(v) -> int:
+    """Any usable TCP port, or the default if it is not a number."""
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return DEFAULT_WEB_PORT
+    return min(65535, max(1, v))
+
+
+def step_web_port(cur: int, step: int) -> int:
+    """Next / previous entry in WEB_PORT_CHOICES from the current value (which may be off-list)."""
+    if step > 0:
+        return next((x for x in WEB_PORT_CHOICES if x > cur), WEB_PORT_CHOICES[0])
+    return next((x for x in reversed(WEB_PORT_CHOICES) if x < cur), WEB_PORT_CHOICES[-1])
 
 
 def clamp_cue_scale(v) -> float:
@@ -965,6 +1136,7 @@ class SettingsPanel:
         self.draft = None
         self.hits = []
         self.msg = ""
+        self.typing = None          # row key being typed into (the web port)
 
     # ---- rows: (key, label)
     ROWS = [("timer_port", "Limitimer port"), ("timer_baud", "Limitimer baud"),
@@ -973,7 +1145,7 @@ class SettingsPanel:
             ("cue_scale", "PerfectCue buttons"), ("blank_btn", "BLANK button"),
             ("background", "Background"), ("lights", "Traffic lights"), ("bar", "Progress bar"),
             ("stop", "Stop at zero"), ("idle", "No timer data"), ("text", "On-screen text"),
-            ("mode", "Start in"), ("display", "Display")]
+            ("mode", "Start in"), ("display", "Display"), ("web_port", "Web port")]
 
     def show(self):
         r = self.r
@@ -994,8 +1166,10 @@ class SettingsPanel:
             "blank_btn": r.show_blank,
             "mode": "fullscreen" if r.fullscreen else "window",
             "display": r.display_index,
+            "web_port": r.web_port,
         }
         self.sel, self.msg, self.open = 0, "", True
+        self.typing = None
         r.pg.mouse.set_visible(True)
 
     def close(self):
@@ -1035,6 +1209,8 @@ class SettingsPanel:
         elif key == "display":
             n = max(1, len(self.r.pg.display.get_desktop_sizes()))
             dr[key] = (dr[key] + step) % n
+        elif key == "web_port":
+            dr[key] = step_web_port(dr[key], step)
         self.msg = ""
 
     def _value_text(self, key):
@@ -1067,6 +1243,13 @@ class SettingsPanel:
             sizes = self.r.pg.display.get_desktop_sizes()
             w, h = sizes[dr[key]] if dr[key] < len(sizes) else (0, 0)
             return f"{dr[key]}   ({w} x {h})" + ("   main" if dr[key] == 0 else "")
+        if key == "web_port":
+            port = dr[key] or ""
+            if self.typing == "web_port":
+                return f"{port}_"                    # typing a port number
+            if self.r.web is None:
+                return f"{port}   (web control off)"
+            return f"{port}" + ("   (current)" if port == self.r.web_port else "   (not applied yet)")
         return ""
 
     def _status(self, key):
@@ -1089,6 +1272,18 @@ class SettingsPanel:
         if dr["timer_port"] and dr["timer_port"] == dr["cue_port"]:
             self.msg = "Limitimer and PerfectCue can't use the same COM port"
             return
+        self.typing = None
+        port = clamp_web_port(dr["web_port"] or DEFAULT_WEB_PORT)
+        dr["web_port"] = port
+        if port != r.web_port:
+            ok, why = r.start_web(port)
+            if not ok and r.web is not None:
+                self.msg = why          # the page is running and can't move: nothing is saved
+                return
+            if ok:
+                r._toast = (f"WEB CONTROL  {r.web_url}", time.time() + 4.0)
+            else:                        # web control is off: just remember the port for next start
+                r.web_port = r.cfg.setdefault("web", {})["port"] = port
         changed = []
         for role in ("timer", "cue"):
             new = {"enabled": bool(dr[f"{role}_port"]),
@@ -1133,6 +1328,19 @@ class SettingsPanel:
         pg = self.r.pg
         k = ev.key
         key = self.ROWS[self.sel][0]
+        if key == "web_port" and k not in (pg.K_ESCAPE, pg.K_RETURN, pg.K_KP_ENTER):
+            ch = getattr(ev, "unicode", "")
+            if ch.isdigit():                       # type any port number
+                cur = str(self.draft[key]) if self.typing == key else ""
+                self.draft[key] = min(65535, int((cur + ch)[:5]))
+                self.typing, self.msg = key, ""
+                return
+            if k == pg.K_BACKSPACE:
+                cur = str(self.draft[key])[:-1] if self.typing == key else ""
+                self.draft[key] = int(cur or 0)
+                self.typing, self.msg = key, ""
+                return
+        self.typing = None
         if k == pg.K_ESCAPE:
             self.close()
         elif k in (pg.K_RETURN, pg.K_KP_ENTER):
@@ -1153,6 +1361,8 @@ class SettingsPanel:
         for rect, action in reversed(self.hits):     # buttons/arrows are drawn after their row
             if rect.collidepoint(pos):
                 kind, arg = action
+                if not (kind in ("prev", "next") and self.ROWS[arg][0] == "web_port"):
+                    self.typing = None
                 if kind == "row":
                     self.sel = arg
                 elif kind == "prev":
@@ -1169,6 +1379,15 @@ class SettingsPanel:
                     self.refresh_ports()
                     self.msg = f"Found {len(self.ports)} COM port(s)"
                 return
+
+    def _ellipsis(self, txt, size, maxw):
+        """Trim text to fit a width, with a trailing ... """
+        f = self.r.font(size)
+        if f.size(txt)[0] <= maxw:
+            return txt
+        while len(txt) > 4 and f.size(txt + "...")[0] > maxw:
+            txt = txt[:-1]
+        return txt.rstrip() + "..."
 
     # ---- drawing
     def draw(self):
@@ -1192,11 +1411,25 @@ class SettingsPanel:
         rb = r.text("Refresh ports (R)", small, c["label"], topright=(panel.right - int(40 * u) - 8, y + 8))
         self.hits.append((rb.inflate(16, 10), ("refresh", None)))
         y += max(30, int(90 * u))
-        # fit all rows above the notes + buttons area
-        bottom_reserved = max(50, int(110 * u)) + max(34, int(72 * u)) // 2 + max(40, int(60 * u))
-        avail = panel.bottom - bottom_reserved - y
-        row_h = max(24, min(int(70 * u), avail // len(self.ROWS)))
-        fs = min(fs, max(13, int(row_h * 0.5)))
+        # ---- footer: one line each for warnings, help and the web address, then the buttons.
+        # Measured before the rows are drawn so nothing is laid on top of anything else.
+        notes = []
+        if not self.ports:
+            notes.append(("No COM ports found - plug in the USB adapter and press R", c["red"]))
+        if r.ports.simulated:
+            notes.append(("Simulator running: port changes are saved but not opened", c["yellow"]))
+        notes.append((self.msg or "Up/Down: choose   Left/Right or click < >: change   "
+                                  "R: rescan ports   digits: type a web port",
+                      c["yellow"] if self.msg else c["label"]))
+        if r.web_url:
+            notes.append((f"Web control: {r.web_url}", c["label"]))
+        line_h = small + max(5, int(9 * u))
+        bw, bh = max(120, int(300 * u)), max(34, int(72 * u))
+        margin = max(14, int(30 * u))
+        footer_h = margin + bh + max(10, int(18 * u)) + line_h * len(notes)
+        avail = panel.bottom - footer_h - y
+        row_h = max(18, min(int(70 * u), avail // len(self.ROWS)))
+        fs = min(fs, max(11, int(row_h * 0.5)))
         label_w = int(pw * 0.24)
         val_w = int(pw * 0.50)
         for i, (key, label) in enumerate(self.ROWS):
@@ -1216,13 +1449,7 @@ class SettingsPanel:
                 pg.draw.rect(r.screen, (60, 62, 70), rect, border_radius=8)
                 r.text(sym, fs, (255, 255, 255), center=rect.center)
                 self.hits.append((rect, (act, i)))
-            txt = self._value_text(key)
-            maxw = vbox.width - 2 * ar - 16
-            f = r.font(fs)
-            if f.size(txt)[0] > maxw:
-                while f.size(txt + "...")[0] > maxw and len(txt) > 4:
-                    txt = txt[:-1]
-                txt = txt.rstrip() + "..."
+            txt = self._ellipsis(self._value_text(key), fs, vbox.width - 2 * ar - 16)
             col = (255, 255, 255)
             if key == "background":
                 sw = pg.Rect(0, 0, int(vbox.height * 0.6), int(vbox.height * 0.6))
@@ -1237,27 +1464,21 @@ class SettingsPanel:
                 if s_txt:
                     r.text(s_txt, small, s_col, midleft=(vbox.right + 20, cy))
             y += row_h
-        # buttons + help
-        by = panel.bottom - max(50, int(110 * u))
-        bw, bh = max(120, int(300 * u)), max(34, int(72 * u))
+        # ---- footer lines, then the buttons on the bottom row of their own
         save = pg.Rect(0, 0, bw, bh)
-        save.bottomright = (panel.right - int(40 * u) - 8, by + bh)
+        save.bottomright = (panel.right - int(40 * u) - 8, panel.bottom - margin)
         cancel = pg.Rect(0, 0, bw, bh)
-        cancel.bottomright = (save.left - 20, by + bh)
+        cancel.bottomright = (save.left - 20, save.bottom)
+        ny = save.top - max(10, int(18 * u)) - line_h * len(notes)
+        maxw = panel.width - 2 * (x0 - panel.left)
+        for text_, col_ in notes:
+            r.text(self._ellipsis(text_, small, maxw), small, col_, topleft=(x0, ny))
+            ny += line_h
         pg.draw.rect(r.screen, (0, 150, 70), save, border_radius=10)
         pg.draw.rect(r.screen, (70, 70, 76), cancel, border_radius=10)
         r.text("SAVE  (Enter)", fs, (255, 255, 255), center=save.center)
         r.text("CANCEL  (Esc)", fs, (255, 255, 255), center=cancel.center)
         self.hits += [(save, ("save", None)), (cancel, ("cancel", None))]
-        help_ = self.msg or ("Up/Down: choose   Left/Right or click < >: change   R: rescan ports"
-                             + (f"      Web control: {r.web_url}" if r.web_url else ""))
-        r.text(help_, small, c["yellow"] if self.msg else c["label"], midleft=(x0, save.centery))
-        if not self.ports:
-            r.text("No COM ports found - plug in the USB adapter and press R", small, c["red"],
-                   midleft=(x0, save.top - int(30 * u) - 6))
-        if r.ports.simulated:
-            r.text("Simulator running: port changes are saved but not opened", small, c["yellow"],
-                   midleft=(x0, save.top - int(30 * u) - 6))
 
 
 # --------------------------------------------------------------------------- simulator
@@ -1387,6 +1608,8 @@ class Renderer:
         self.text_opts = {k: bool(txt.get(k, True)) for k, _ in TEXT_ITEMS}
         self.web_cmds = queue.Queue()
         self.web_url = None
+        self.web = None                             # the running WebControl, if any
+        self.web_port = clamp_web_port(cfg.get("web", {}).get("port", DEFAULT_WEB_PORT))
         self.message = {"text": "", "color": "white", "flash": False, "until": 0.0, "big": False}
         self.cue_enabled = bool(cfg.get("perfectcue", {}).get("enabled", True))
         with state.lock:
@@ -1408,6 +1631,9 @@ class Renderer:
         self.debug = False
         self.fonts = {}
         self.cells = {}
+        self.inks = {}
+        self._main_box = (0, 0, 0)                     # size of the drawn main number, for the web page
+        self._msg_box = None                        # how the presenter message was wrapped
         self.font_names = ",".join(self.d["font"])
         self._last_click = 0.0
         self._hint_until = time.time() + 6.0
@@ -1447,6 +1673,7 @@ class Renderer:
                           or (self.fullscreen and bool(self.d.get("topmost_when_fullscreen", True))))
         self.fonts.clear()
         self.cells.clear()
+        self.inks.clear()
 
     def _move_window_to_display(self, idx):
         """Pin the borderless window to the display's top-left corner (Windows)."""
@@ -1593,6 +1820,23 @@ class Renderer:
             self.cells[size] = max(f.size(ch)[0] for ch in "0123456789")
         return self.cells[size]
 
+    def digit_ink(self, size):
+        """(height, dy) of the digits themselves at this size: how tall the printed digits are,
+        and how far their middle sits from the middle of the drawn surface.  The web preview
+        uses this to put its own font in exactly the same place."""
+        size = max(8, int(size))
+        got = self.inks.get(size)
+        if got is None:
+            f = self.font(size)
+            m = f.metrics("8")
+            if m and m[0]:
+                miny, maxy = m[0][2], m[0][3]
+                got = (maxy - miny, round(f.get_ascent() - f.get_height() / 2 - (maxy + miny) / 2, 1))
+            else:
+                got = (int(size * 0.72), 0.0)
+            self.inks[size] = got
+        return got
+
     def fixed_width(self, s, size):
         f, cw = self.font(size), self._cell_w(size)
         return sum(cw if ch.isdigit() else f.size(ch)[0] for ch in s)
@@ -1625,10 +1869,12 @@ class Renderer:
         t = time.strftime("%I:%M:%S %p")
         return t[1:] if t.startswith("0") else t
 
-    def draw(self):
-        pg, c = self.pg, self.c
-        W, H = self.screen.get_size()
-        now = time.time()
+    # ---- one source of truth for the window and the web preview
+    def _derive(self, now=None):
+        """Everything the main window shows, worked out once.  draw() renders it and the
+        web page is handed the same thing, so the preview matches the window."""
+        c = self.c
+        now = now or time.time()
         with self.state.lock:
             st = self.state
             times = dict(st.times)
@@ -1636,27 +1882,28 @@ class Renderer:
             programs = dict(st.programs)
             beep_at, timer_rx, cue_rx = st.beep_at, st.timer_rx, st.cue_rx
             fwd_at, rev_at, blank = st.fwd_at, st.rev_at, st.blank
+            fwd_n, rev_n = st.fwd_count, st.rev_count
             rem_secs, zero_at, over_device = st.rem_secs, st.zero_at, st.over_device
-            blink_mode = st.blink_mode
+            blink_mode, running = st.blink_mode, st.running
             raw = list(st.raw)
             ck, unk, ports = dict(st.checksum_errors), dict(st.unknown), dict(st.port_status)
 
-        flash = self.d["cue_flash_seconds"]
-        fwd_lit = fwd_at and now - fwd_at < flash
-        rev_lit = rev_at and now - rev_at < flash
-        timeout = self.d["signal_timeout_seconds"]
-        timer_ok = bool(timer_rx and now - timer_rx < timeout)
+        flash = float(self.d["cue_flash_seconds"])
+        timer_ok = bool(timer_rx and now - timer_rx < self.d["signal_timeout_seconds"])
         cue_seen = cue_rx > 0
+        fwd_age = (now - fwd_at) if (fwd_at and now - fwd_at < flash) else None
+        rev_age = (now - rev_at) if (rev_at and now - rev_at < flash) else None
         # no timer data (or timer input off) -> show time of day instead of a dead clock
         idle_clock = self.primary != "clock" and self.idle_clock and \
             (not self.cfg["timer"]["enabled"] or not timer_ok)
         prim = "clock" if idle_clock else self.primary
         if self.message["until"] and now >= self.message["until"]:
             self.message = dict(self.message, text="", until=0.0)
-        has_msg = bool(self.message["text"])
+        msg = dict(self.message)
 
         # ---- derived times
         total_secs = parse_time(times.get("total"))
+        sumup_secs = parse_time(times.get("sumup"))
         overtime = None
         if self.d.get("show_overtime", True) and zero_at:
             if over_device is not None:
@@ -1668,10 +1915,94 @@ class Renderer:
             elapsed = max(0, total_secs - max(rem_secs, 0)) + (overtime or 0)
 
         bg = tuple(c["background"])
-        if self.d["flash_background_on_cue"] and (fwd_lit or rev_lit):
-            tint = c["green"] if fwd_lit else c["red"]
+        if self.d["flash_background_on_cue"] and (fwd_age is not None or rev_age is not None):
+            tint = c["green"] if fwd_age is not None else c["red"]
             bg = tuple(int(b * 0.75 + t * 0.25) for b, t in zip(bg, tint))
-        self.screen.fill(bg)
+
+        prog = next((n for n, s_ in sorted(programs.items()) if s_ == "ON"), None) \
+            or next((n for n, s_ in sorted(programs.items()) if s_ == "DM"), None)
+        prog_text = ("SESSION" if prog == 4 else f"PROGRAM {prog}") if prog else ""
+        prog_on = bool(prog and programs.get(prog) == "ON")
+
+        # traffic lights: what the three lamps actually show right now
+        lamps = {}
+        for name in ("red", "yellow", "green"):
+            on = bool(leds.get(name)) and timer_ok
+            if on and name == "red" and blink_mode and int(now * 2) % 2:
+                on = False                     # Limitimer "Blink": red flashes at time-out
+            lamps[name] = on
+
+        # ---- main time
+        light_color = (c["red"] if leds["red"] else c["yellow"] if leds["yellow"]
+                       else c["green"] if leds["green"] else c["idle"])
+        if prim == "clock":
+            value, color = self.time_of_day(), c["idle"]
+        else:
+            if prim == "elapsed":
+                value = fmt_time(elapsed) if elapsed is not None else "--:--"
+            else:
+                value = times.get("remaining") or "--:--"
+                if overtime is not None:
+                    value = "00:00" if self.stop_at_zero else fmt_time(overtime, "-")
+            color = light_color if self.d.get("color_time_by_lights", True) else c["idle"]
+            if not timer_ok:
+                color = c["dim"]
+
+        note = None
+        if not self.show("notes"):
+            pass
+        elif prim != "clock" and self.cfg["timer"]["enabled"] and not timer_ok:
+            note = {"text": "WAITING FOR TIMER" if not timer_rx else "TIMER SIGNAL LOST",
+                    "size": 48, "color": c["red"]}
+        elif idle_clock and self.cfg["timer"]["enabled"]:
+            note = {"text": "no timer data" if not timer_rx else "timer signal lost",
+                    "size": 30, "color": c["dim"]}
+
+        # ---- which blocks are on screen
+        show_panel = bool(self.d["show_cue_panel"] and self.cue_enabled)
+        overtime_slot = bool(self.stop_at_zero and self.d.get("show_overtime", True)
+                             and prim == "remaining")
+        sec_any = self.show("total") or self.show("sumup") or self.show("elapsed")
+        times_row = bool(self.d["show_secondary_times"] and prim != "clock")
+        show_sec = bool((times_row and sec_any) or overtime_slot)
+        show_bar = bool(self.show_progress and prim != "clock")
+        sec_items = []
+        if times_row:
+            if self.show("total"):
+                sec_items.append(("TOTAL TIME", times.get("total") or "--:--"))
+            if self.show("sumup"):
+                sec_items.append(("SUM-UP AT", times.get("sumup") or "--:--"))
+            if self.show("elapsed"):
+                if prim == "elapsed":
+                    sec_items.append(("REMAINING", times.get("remaining") or "--:--"))
+                else:
+                    sec_items.append(("ELAPSED", fmt_time(elapsed) if elapsed is not None else "--:--"))
+        sec_kind = "over" if (overtime_slot and overtime is not None) else ("times" if times_row else None)
+
+        return {"now": now, "timer_ok": timer_ok, "cue_seen": cue_seen, "idle_clock": idle_clock,
+                "prim": prim, "times": times, "leds": leds, "lamps": lamps, "blink_mode": blink_mode,
+                "running": running, "total": total_secs, "sumup": sumup_secs, "rem": rem_secs,
+                "overtime": overtime, "elapsed": elapsed, "bg": bg, "value": value, "color": color,
+                "label": FIELD_LABELS[prim], "prog": prog, "prog_text": prog_text, "prog_on": prog_on,
+                "note": note, "flash": flash, "fwd_at": fwd_at, "rev_at": rev_at,
+                "fwd_age": fwd_age, "rev_age": rev_age, "fwd_count": fwd_n, "rev_count": rev_n,
+                "blank": blank, "show_panel": show_panel, "show_bar": show_bar, "show_sec": show_sec,
+                "sec_kind": sec_kind, "sec_items": sec_items, "overtime_slot": overtime_slot,
+                "msg": msg, "beep_at": beep_at, "timer_rx": timer_rx, "cue_rx": cue_rx,
+                "zero_at": zero_at, "over_device": over_device,
+                "ports": ports, "raw": raw, "ck": ck, "unk": unk}
+
+    def draw(self):
+        pg, c = self.pg, self.c
+        W, H = self.screen.get_size()
+        v = self._derive()
+        now = v["now"]
+        lamps, timer_ok, prim = v["lamps"], v["timer_ok"], v["prim"]
+        overtime, elapsed, total_secs = v["overtime"], v["elapsed"], v["total"]
+        flash = v["flash"]
+        has_msg = bool(v["msg"]["text"])
+
+        self.screen.fill(v["bg"])
 
         u = H / 1080.0
         pad = int(40 * u)
@@ -1682,27 +2013,21 @@ class Renderer:
         top_h = int(100 * u) if top_items else int(24 * u)     # nothing on top -> clock grows
         ty = top_h // 2 + int(10 * u)
         if self.show("label"):
-            self.text(FIELD_LABELS[prim], 44 * u, c["label"], midleft=(pad, ty))
-        prog = next((n for n, s_ in sorted(programs.items()) if s_ == "ON"), None) \
-            or next((n for n, s_ in sorted(programs.items()) if s_ == "DM"), None)
-        if prog and self.show("program"):
-            label = "SESSION" if prog == 4 else f"PROGRAM {prog}"
-            col = c["idle"] if programs.get(prog) == "ON" else c["dim"]
-            self.text(label, 44 * u, col, center=(W // 2, ty))
+            self.text(v["label"], 44 * u, c["label"], midleft=(pad, ty))
+        if v["prog_text"] and self.show("program"):
+            self.text(v["prog_text"], 44 * u, c["idle"] if v["prog_on"] else c["dim"], center=(W // 2, ty))
         if self.show("clock") and prim != "clock":
             self.text(self.time_of_day(), 52 * u, c["idle"], midright=(W - pad, ty))
 
         # ---- layout
-        show_panel = self.d["show_cue_panel"] and self.cue_enabled
-        overtime_box = self.stop_at_zero and self.d.get("show_overtime", True) and prim == "remaining"
-        sec_any = self.show("total") or self.show("sumup") or self.show("elapsed")
-        show_sec = (self.d["show_secondary_times"] and prim != "clock" and sec_any) or overtime_box
+        show_panel = v["show_panel"]
+        show_sec = v["show_sec"]
         panel_h = min(int(170 * u * self.cue_scale), int(H * 0.45)) if show_panel else 0
         sec_h = int(120 * u) if show_sec else 0
         main_top = top_h + int(10 * u)
         main_bot = H - panel_h - sec_h - int(20 * u)
         sec_top = main_bot                         # secondary row stays where it was
-        show_bar = self.show_progress and prim != "clock"
+        show_bar = v["show_bar"]
         bar_h = int(44 * u) if show_bar else 0
         if show_bar:
             main_bot -= bar_h + int(26 * u)
@@ -1710,7 +2035,7 @@ class Renderer:
 
         # ---- presenter message (from the web page)
         if has_msg:
-            if self.message.get("big"):
+            if v["msg"].get("big"):
                 box = pg.Rect(pad, main_top, W - 2 * pad, H - main_top - pad)
                 self._draw_message(box, u, now)
                 return                              # full-screen message replaces the clock
@@ -1737,9 +2062,7 @@ class Renderer:
                 pg.draw.rect(self.screen, c["panel"], housing, border_radius=int(col_w * 0.25))
             for i, name in enumerate(("red", "yellow", "green")):   # real signal-light order
                 cy = int(main_top + gap_y * (i + 1) + r * (2 * i + 1))
-                on = leds.get(name) and timer_ok
-                if on and name == "red" and blink_mode and int(now * 2) % 2:
-                    on = False                     # Limitimer "Blink": red flashes at time-out
+                on = lamps[name]
                 lamp = c[name] if on else c.get("lamp_off", (38, 38, 38))
                 # soft glow only on black: on a chroma key it would leave a tinted halo
                 if on and self.d.get("lamp_glow", True) and tuple(c["background"]) == (0, 0, 0):
@@ -1748,46 +2071,29 @@ class Renderer:
                     self.screen.blit(glow, (cx - r * 2, cy - r * 2))
                 pg.draw.circle(self.screen, lamp, (cx, cy), r)
                 if not on:
-                    pg.draw.circle(self.screen, tuple(min(255, v + 25) for v in lamp), (cx, cy), r, max(2, int(3 * u)))
+                    pg.draw.circle(self.screen, tuple(min(255, v_ + 25) for v_ in lamp), (cx, cy), r, max(2, int(3 * u)))
 
         # ---- main time
-        light_color = (c["red"] if leds["red"] else c["yellow"] if leds["yellow"]
-                       else c["green"] if leds["green"] else c["idle"])
-        if prim == "clock":
-            value, color = self.time_of_day(), c["idle"]
-        else:
-            if prim == "elapsed":
-                value = fmt_time(elapsed) if elapsed is not None else "--:--"
-            else:
-                value = times.get("remaining") or "--:--"
-                if overtime is not None:
-                    value = "00:00" if self.stop_at_zero else fmt_time(overtime, "-")
-            color = light_color if self.d.get("color_time_by_lights", True) else c["idle"]
-            if not timer_ok:
-                color = c["dim"]
+        value = v["value"]
         sample = value if len(value) > 5 else "88:88"
         size = self.fit_size(sample, main_right - main_left, (main_bot - main_top) * 1.15)
-        self.draw_fixed(value, size, color, ((main_left + main_right) // 2, (main_top + main_bot) // 2))
+        ink_h, ink_dy = self.digit_ink(size)
+        self._main_box = (self.fixed_width(value, size), ink_h, ink_dy)
+        self.draw_fixed(value, size, v["color"], ((main_left + main_right) // 2, (main_top + main_bot) // 2))
 
-        if not self.show("notes"):
-            pass
-        elif prim != "clock" and self.cfg["timer"]["enabled"] and not timer_ok:
-            msg = "WAITING FOR TIMER" if not timer_rx else "TIMER SIGNAL LOST"
-            self.text(msg, 48 * u, c["red"], midtop=((main_left + main_right) // 2, main_top))
-        elif idle_clock and self.cfg["timer"]["enabled"]:
-            note = "no timer data" if not timer_rx else "timer signal lost"
-            self.text(note, 30 * u, c["dim"], midtop=((main_left + main_right) // 2, main_top))
+        if v["note"]:
+            self.text(v["note"]["text"], v["note"]["size"] * u, v["note"]["color"],
+                      midtop=((main_left + main_right) // 2, main_top))
 
         # ---- progress bar: green -> yellow (sum-up) -> red end-cap (overtime)
         if show_bar:
-            sumup_secs = parse_time(times.get("sumup")) or 0
             bar = pg.Rect(pad, sec_top - bar_h - int(8 * u), W - 2 * pad, bar_h)
-            self._draw_progress(bar, total_secs, sumup_secs, elapsed, overtime, timer_ok, u, now)
+            self._draw_progress(bar, total_secs, v["sumup"] or 0, elapsed, overtime, timer_ok, u, now)
 
         # ---- secondary row: overtime box, or total / sum-up / elapsed
         if show_sec:
             y = sec_top + sec_h // 2
-            if overtime_box and overtime is not None:
+            if v["sec_kind"] == "over":
                 box = pg.Rect(0, 0, int(W * 0.42), sec_h - int(14 * u))
                 box.center = (W // 2, y)
                 blink = self.d.get("overtime_blink", False) and int(now * 2) % 2
@@ -1797,17 +2103,8 @@ class Renderer:
                 self.text("OVER", 42 * u, (255, 255, 255), midleft=(box.left + int(28 * u), y))
                 self.draw_fixed(fmt_time(overtime, "-"), int(84 * u), (255, 255, 255),
                                 (box.right - int(28 * u) - self.fixed_width("-00:00", int(84 * u)) // 2, y))
-            elif self.d["show_secondary_times"] and prim != "clock":
-                items = []
-                if self.show("total"):
-                    items.append(("TOTAL TIME", times.get("total") or "--:--"))
-                if self.show("sumup"):
-                    items.append(("SUM-UP AT", times.get("sumup") or "--:--"))
-                if self.show("elapsed"):
-                    if prim == "elapsed":
-                        items.append(("REMAINING", times.get("remaining") or "--:--"))
-                    else:
-                        items.append(("ELAPSED", fmt_time(elapsed) if elapsed is not None else "--:--"))
+            elif v["sec_kind"] == "times":
+                items = v["sec_items"]
                 for i, (lab, val) in enumerate(items):
                     cx2 = int(W * (i + 1) / (len(items) + 1))
                     self.text(lab, 34 * u, c["label"], midright=(cx2 - int(12 * u), y))
@@ -1837,13 +2134,12 @@ class Renderer:
                 rect = pg.Rect(x, top, w, bh)
                 x += w + gap
                 if kind in ("next", "back"):
-                    at = fwd_at if kind == "next" else rev_at
-                    age = (now - at) if at and now - at < flash else None
+                    age = v["fwd_age"] if kind == "next" else v["rev_age"]
                     self._draw_cue_tile(rect, kind, age, flash, su, panel_bg)
                     continue
                 # BLANK: solid yellow while blank is on
                 rad = int(18 * su)
-                if blank:
+                if v["blank"]:
                     pg.draw.rect(self.screen, c["yellow"], rect, border_radius=rad)
                 elif panel_bg:
                     pg.draw.rect(self.screen, c["panel"], rect, border_radius=rad)
@@ -1853,26 +2149,28 @@ class Renderer:
                 tw = self.font(fs).size("BLANK")[0]
                 if tw > w * 0.85:                  # half-width tile: shrink the word, not the panel
                     fs *= w * 0.85 / tw
-                self.text("BLANK", fs, (0, 0, 0) if blank else c["dim"], center=rect.center)
-            if self.cfg["cue"]["enabled"] and not cue_seen:
+                self.text("BLANK", fs, (0, 0, 0) if v["blank"] else c["dim"], center=rect.center)
+            if self.cfg["cue"]["enabled"] and not v["cue_seen"]:
                 self.text("no PerfectCue data yet  (serial or USB keys)", 26 * u, c["dim"],
                           midtop=(W // 2, top + bh + int(2 * u)))
 
         # ---- beep flash
+        beep_at = v["beep_at"]
         if beep_at and now - beep_at < 0.8 and int((now - beep_at) * 6) % 2 == 0:
             pg.draw.rect(self.screen, c["yellow"], self.screen.get_rect(), max(4, int(18 * u)))
 
         # ---- debug overlay
         if self.debug:
+            ck, unk, ports = v["ck"], v["unk"], v["ports"]
             ov = pg.Surface((W, H), pg.SRCALPHA)
             ov.fill((0, 0, 0, 215))
             self.screen.blit(ov, (0, 0))
             lines = [f"{APP_NAME} v{VERSION}  display {self.display_index}  {W}x{H}",
                      f"timer: {ports.get('timer', 'sim/off')}   ck-err {ck['timer']}  unknown {unk['timer']}",
                      f"cue:   {ports.get('cue', 'sim/off')}   ck-err {ck['cue']}  unknown {unk['cue']}",
-                     f"remaining={rem_secs}  zero_at={'yes' if zero_at else 'no'}  "
-                     f"overtime={overtime}  (device-reported={over_device is not None})",
-                     "", "last messages:"] + raw
+                     f"remaining={v['rem']}  zero_at={'yes' if v['zero_at'] else 'no'}  "
+                     f"overtime={overtime}  (device-reported={v['over_device'] is not None})",
+                     "", "last messages:"] + v["raw"]
             y = pad
             for ln in lines:
                 rr = self.text(ln, 30 * u, (200, 255, 200), topleft=(pad, y))
@@ -1899,6 +2197,41 @@ class Renderer:
         return self.show_text and self.text_opts.get(item, True)
 
     # ---------------------------------------------------------------- web control
+    def start_web(self, port=None):
+        """(Re)start the web control page on `port`.  Returns (ok, message); the address in
+        the hint bar and in Settings follows it."""
+        wc = self.cfg.setdefault("web", {})
+        if getattr(self.args, "no_web", False) or not wc.get("enabled", True):
+            return False, "web control is switched off"
+        port = clamp_web_port(self.web_port if port is None else port)
+        old = self.web
+        reusing = old is not None and old.port == port
+        if reusing:                                  # free the port before asking for it again
+            old.stop()
+            self.web = None
+        new = WebControl(self, port, wc.get("password", ""))
+        try:
+            new.bind()
+        except OSError as e:
+            msg = f"web port {port} is not available ({e.strerror or e})"
+            logging.warning("%s", msg)
+            if reusing:                              # put the old server back on its own port
+                back = WebControl(self, old.port, wc.get("password", ""))
+                try:
+                    back.bind()
+                    back.start()
+                    self.web = back
+                except OSError:
+                    self.web_url = None
+            return False, msg
+        if self.web is not None:
+            self.web.stop()
+        new.start()
+        self.web = new
+        self.web_port = wc["port"] = port
+        self.web_url = f"http://{local_ip()}:{port}"
+        return True, self.web_url
+
     def apply_cmd(self, c: dict):
         kind = c.get("cmd")
         if kind == "message":
@@ -1940,6 +2273,12 @@ class Renderer:
                 if bool(val) != self.fullscreen:
                     self.toggle_fullscreen()
                 self.cfg["display"]["mode"] = "fullscreen" if self.fullscreen else "window"
+            elif key == "web_port":
+                port = clamp_web_port(val)
+                if port != self.web_port:
+                    ok, msg = self.start_web(port)
+                    self._toast = ((f"WEB CONTROL  {self.web_url}" if ok else msg),
+                                   time.time() + (4.0 if ok else 6.0))
             elif key == "display":
                 n = len(self.pg.display.get_desktop_sizes())
                 idx = int(val)
@@ -1964,57 +2303,74 @@ class Renderer:
             save_settings(self.cfg, self.args.config)
             self._toast = ("SETTINGS SAVED (web)", time.time() + 2.0)
 
-    def _view(self, now=None):
-        """What the main number shows - shared by the screen and the web preview."""
-        now = now or time.time()
-        st = self.state
-        with st.lock:
-            timer_rx = st.timer_rx
-        timer_ok = bool(timer_rx and now - timer_rx < self.d["signal_timeout_seconds"])
-        idle = self.primary != "clock" and self.idle_clock and (not self.cfg["timer"]["enabled"] or not timer_ok)
-        return timer_ok, idle
-
     def web_state(self) -> dict:
-        now = time.time()
-        timer_ok, idle = self._view(now)
-        st = self.state
-        with st.lock:
-            times, leds, programs = dict(st.times), dict(st.leds), dict(st.programs)
-            rem, over_dev, zero_at = st.rem_secs, st.over_device, st.zero_at
-            fwd_at, rev_at, blank, ports = st.fwd_at, st.rev_at, st.blank, dict(st.port_status)
-            fwd_n, rev_n = st.fwd_count, st.rev_count
-            running = st.running
-        total = parse_time(times.get("total")) or 0
-        sumup = min(parse_time(times.get("sumup")) or 0, total) if total else 0
-        overtime = over_dev if over_dev is not None else (max(0, int(now - zero_at)) if zero_at else None)
-        elapsed = (max(0, total - max(rem, 0)) + (overtime or 0)) if (total and rem is not None) else None
-        prog = next((n for n, v in sorted(programs.items()) if v == "ON"), None)
-        c = self.c
-        if idle or self.primary == "clock":
-            value, color, label = self.time_of_day(), c["idle"], "TIME OF DAY"
-        else:
-            if self.primary == "elapsed":
-                value = fmt_time(elapsed) if elapsed is not None else "--:--"
-            else:
-                value = times.get("remaining") or "--:--"
-                if overtime is not None:
-                    value = "00:00" if self.stop_at_zero else fmt_time(overtime, "-")
-            color = (c["red"] if leds["red"] else c["yellow"] if leds["yellow"]
-                     else c["green"] if leds["green"] else c["idle"]) if timer_ok else c["dim"]
-            label = FIELD_LABELS[self.primary]
-        flash = self.d["cue_flash_seconds"]
-        msg = self.message
+        """What the web page gets.  "view" is the main window itself, worked out by the same
+        code that draws it, so the page's preview can mirror the window one for one."""
+        v = self._derive()
+        now, c = v["now"], self.c
+        rgb = lambda t: [int(x) for x in t]           # noqa: E731
+        W, H = self.screen.get_size()
+        total = v["total"] or 0
+        sumup = max(0, min(v["sumup"] or 0, total)) if total else 0
+        scale = float(self.d.get("progress_overtime_scale", 0.15))
+        span = total * (1.0 + scale) if total else 0
+        zones = []
+        if total:
+            zones = [{"a": 0, "b": total - sumup, "color": rgb(c["green"])},
+                     {"a": total - sumup, "b": total, "color": rgb(c["yellow"])},
+                     {"a": total, "b": span, "color": rgb(c["red"])}]
+        msg = v["msg"]
+        note = v["note"]
+        view = {
+            # geometry: the preview lays itself out with the same numbers the window uses
+            "window": [W, H], "bg": rgb(v["bg"]), "idle_clock": v["idle_clock"],
+            "primary": v["prim"],
+            "colors": {k: rgb(val) for k, val in c.items()},
+            "opts": {"panel_bg": bool(self.d.get("panel_backgrounds", True)),
+                     "lamp_glow": bool(self.d.get("lamp_glow", True)),
+                     "lights_pos": str(self.d.get("traffic_lights_position", "right")).lower(),
+                     "cue_scale": self.cue_scale, "show_blank": bool(self.show_blank),
+                     "cue_anim": bool(self.d.get("cue_animation", True)),
+                     "flash": v["flash"], "overtime_scale": scale},
+            "label": {"show": self.show("label"), "text": v["label"]},
+            "program": {"show": bool(self.show("program") and v["prog_text"]),
+                        "text": v["prog_text"], "on": v["prog_on"]},
+            "clock": {"show": bool(self.show("clock") and v["prim"] != "clock"),
+                      "text": self.time_of_day()},
+            "main": {"text": v["value"], "color": rgb(v["color"]), "box": list(self._main_box)},
+            "note": ({"text": note["text"], "size": note["size"], "color": rgb(note["color"])}
+                     if note else None),
+            "lights": {"show": bool(self.show_lights), "red": v["lamps"]["red"],
+                       "yellow": v["lamps"]["yellow"], "green": v["lamps"]["green"]},
+            "bar": {"show": v["show_bar"], "zones": zones, "span": span, "total": total,
+                    "sumup": sumup, "elapsed": v["elapsed"], "live": v["timer_ok"],
+                    "overtime": v["overtime"]},
+            "secondary": {"show": v["show_sec"], "kind": v["sec_kind"],
+                          "items": [list(x) for x in v["sec_items"]], "live": v["timer_ok"],
+                          "over": fmt_time(v["overtime"], "-") if v["overtime"] is not None else "",
+                          "blink": bool(self.d.get("overtime_blink", False))},
+            "cue": {"show": v["show_panel"], "blank": bool(v["blank"]),
+                    "next_at": v["fwd_at"], "back_at": v["rev_at"],
+                    "next_count": v["fwd_count"], "back_count": v["rev_count"],
+                    "note": ("no PerfectCue data yet  (serial or USB keys)"
+                             if (self.cfg["cue"]["enabled"] and not v["cue_seen"]) else "")},
+            "message": {"show": bool(msg["text"]), "text": msg["text"], "flash": bool(msg["flash"]),
+                        "big": bool(msg["big"]), "color": rgb(MSG_COLORS.get(msg["color"], (255, 255, 255))),
+                        "box": self._msg_box if msg["text"] else None},
+            "beep_at": v["beep_at"],
+        }
         return {
             "version": VERSION,
-            "view": {"value": value, "color": "rgb(%d,%d,%d)" % tuple(color), "label": label,
-                     "idle_clock": idle, "time_of_day": self.time_of_day()},
-            "timer": {"ok": timer_ok, "leds": leds, "program": prog, "running": running,
-                      "total": total, "sumup": sumup, "elapsed": elapsed, "overtime": overtime,
-                      "total_s": parse_time(times.get("total")), "sumup_s": parse_time(times.get("sumup")),
-                      "port_status": ports.get("timer", "")},
-            "cue": {"next": bool(fwd_at and now - fwd_at < flash), "back": bool(rev_at and now - rev_at < flash),
-                    "blank": bool(blank), "port_status": ports.get("cue", ""),
-                    "next_count": fwd_n, "back_count": rev_n},
+            "now": now,
+            "view": view,
+            "timer": {"ok": v["timer_ok"], "leds": v["leds"], "program": v["prog"],
+                      "running": v["running"], "total": total, "sumup": sumup,
+                      "elapsed": v["elapsed"], "overtime": v["overtime"],
+                      "total_s": v["total"], "sumup_s": v["sumup"],
+                      "port_status": v["ports"].get("timer", "")},
+            "cue": {"next": v["fwd_age"] is not None, "back": v["rev_age"] is not None,
+                    "blank": bool(v["blank"]), "port_status": v["ports"].get("cue", ""),
+                    "next_count": v["fwd_count"], "back_count": v["rev_count"]},
             "settings": {"lights": self.show_lights, "bar": self.show_progress, "stop": self.stop_at_zero,
                          "perfectcue": self.cue_enabled, "idle_clock": self.idle_clock,
                          "cue_scale": self.cue_scale, "blank_btn": self.show_blank,
@@ -2027,9 +2383,10 @@ class Renderer:
                          "timer_port": self.cfg["timer"]["port"] if self.cfg["timer"].get("enabled") else "",
                          "timer_baud": int(self.cfg["timer"].get("baud", 19200)),
                          "cue_port": self.cfg["cue"]["port"] if self.cfg["cue"].get("enabled") else "",
-                         "cue_baud": int(self.cfg["cue"].get("baud", 19200))},
+                         "cue_baud": int(self.cfg["cue"].get("baud", 19200)),
+                         "web_port": self.web_port, "web_url": self.web_url or ""},
             "message": {"text": msg["text"], "color": msg["color"], "flash": msg["flash"], "big": msg["big"],
-                        "remaining": max(0.0, msg["until"] - now) if msg["until"] else 0},
+                        "remaining": math.ceil(max(0.0, msg["until"] - now)) if msg["until"] else 0},
             "presets": list(self.d.get("message_presets", [])),
         }
 
@@ -2066,7 +2423,12 @@ class Renderer:
                 break
             size = int(size * 0.9)
         lines = self._wrap(m["text"], size, maxw)
-        lh = self.font(size).get_linesize()
+        f = self.font(size)
+        lh = f.get_linesize()
+        met = f.metrics("H")
+        ink = (met[0][3] - met[0][2]) if met and met[0] else int(size * 0.72)
+        self._msg_box = {"lines": lines, "size": size, "line_h": lh, "ink": ink,
+                         "width": max((f.size(ln)[0] for ln in lines), default=1)}
         y = rect.centery - lh * len(lines) // 2
         for ln in lines:
             if on or not m["flash"]:
@@ -2356,8 +2718,10 @@ def main():
     ap.add_argument("--list-ports", action="store_true", help="list COM ports and exit")
     ap.add_argument("--sniff", metavar="PORT", help="hex-dump a COM port and exit")
     ap.add_argument("--baud", type=int, default=9600, help="baud for --sniff")
+    ap.add_argument("--window-size", metavar="WxH", help="window size, e.g. 1920x1080 (with --window)")
     ap.add_argument("--run-seconds", type=float, help=argparse.SUPPRESS)
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
+    ap.add_argument("--open-settings", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     log_path = os.path.join(app_dir(), "czechit_clock.log")
@@ -2377,6 +2741,13 @@ def main():
         return
 
     cfg = load_config(args.config)
+    if args.window_size:
+        try:
+            w, h = (int(x) for x in re.split("[x,X*]", args.window_size))
+            cfg["display"]["window_size"] = [w, h]
+            args.windowed = True
+        except ValueError:
+            logging.warning("--window-size %s: expected WxH, e.g. 1920x1080", args.window_size)
     logging.info("%s v%s starting (python %s, frozen=%s, args=%s)", APP_NAME, VERSION,
                  sys.version.split()[0], getattr(sys, "frozen", False), sys.argv[1:])
     state = ShowState()
@@ -2399,9 +2770,11 @@ def main():
     renderer = Renderer(cfg, state, args, ports)
     wc = cfg.get("web", {})
     if wc.get("enabled", True) and not args.no_web:
-        port = int(args.web_port or wc.get("port", 8080))
-        WebControl(renderer, port, wc.get("password", "")).start()
-        renderer.web_url = f"http://{local_ip()}:{port}"
+        ok, msg = renderer.start_web(args.web_port or wc.get("port", DEFAULT_WEB_PORT))
+        if not ok:
+            renderer._toast = (f"{msg}  -  press S to pick another", time.time() + 10.0)
+    if args.open_settings:
+        renderer.settings.show()
     if not args.sim:
         present = {p for p, _ in PortManager.available()}
         missing = [f"{cfg[r]['port']}" for r in PortManager.ROLES
