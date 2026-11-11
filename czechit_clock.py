@@ -1089,7 +1089,7 @@ def save_settings(cfg: dict, path: str | None):
 
 BAUD_CHOICES = [9600, 19200, 38400, 57600, 115200, 4800, 2400]
 CUE_SCALES = [0.5, 0.6, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
-# < > in Settings steps through these; any other port can be typed in (Settings or web page)
+# the Settings dropdown offers these; any other port can be typed in (Settings or web page)
 WEB_PORT_CHOICES = [80, 1080, 8000, 8080, 8081, 8088, 8090, 8800, 8888, 9000, 9090]
 DEFAULT_WEB_PORT = 8080
 
@@ -1101,13 +1101,6 @@ def clamp_web_port(v) -> int:
     except (TypeError, ValueError):
         return DEFAULT_WEB_PORT
     return min(65535, max(1, v))
-
-
-def step_web_port(cur: int, step: int) -> int:
-    """Next / previous entry in WEB_PORT_CHOICES from the current value (which may be off-list)."""
-    if step > 0:
-        return next((x for x in WEB_PORT_CHOICES if x > cur), WEB_PORT_CHOICES[0])
-    return next((x for x in reversed(WEB_PORT_CHOICES) if x < cur), WEB_PORT_CHOICES[-1])
 
 
 def clamp_cue_scale(v) -> float:
@@ -1137,6 +1130,9 @@ class SettingsPanel:
         self.hits = []
         self.msg = ""
         self.typing = None          # row key being typed into (the web port)
+        self.menu = None            # open dropdown: {row, opts, pick, scroll}
+        self.menu_hits = []
+        self._menu_anchor = None
 
     # ---- rows: (key, label)
     ROWS = [("timer_port", "Limitimer port"), ("timer_baud", "Limitimer baud"),
@@ -1169,88 +1165,107 @@ class SettingsPanel:
             "web_port": r.web_port,
         }
         self.sel, self.msg, self.open = 0, "", True
-        self.typing = None
+        self.typing, self.menu = None, None
         r.pg.mouse.set_visible(True)
 
     def close(self):
         self.open = False
+        self.menu = None
         r = self.r
         r.pg.mouse.set_visible(not (r.fullscreen and r.d["hide_cursor"]))
 
     def refresh_ports(self):
         self.ports = PortManager.available()
 
-    def _port_options(self, key):
-        opts = [""] + [p for p, _ in self.ports]
-        cur = self.draft[key] if self.draft else ""
-        if cur and cur not in opts:
-            opts.append(cur)                         # keep a configured-but-missing port selectable
-        return opts
-
-    def _cycle(self, key, step):
-        dr = self.draft
+    def _options(self, key):
+        """[(value, label)] - everything this row can be set to.  The dropdown lists these and
+        the row shows the label of the one in the draft."""
+        dr = self.draft or {}
+        cur = dr.get(key)
         if key in ("timer_port", "cue_port"):
-            opts = self._port_options(key)
-            i = opts.index(dr[key]) if dr[key] in opts else 0
-            dr[key] = opts[(i + step) % len(opts)]
-        elif key in ("timer_baud", "cue_baud"):
-            i = BAUD_CHOICES.index(dr[key]) if dr[key] in BAUD_CHOICES else 0
-            dr[key] = BAUD_CHOICES[(i + step) % len(BAUD_CHOICES)]
-        elif key == "background":
-            pres = self.r.bg_presets
-            i = pres.index(dr[key]) if dr[key] in pres else -1
-            dr[key] = pres[(i + step) % len(pres)]
-        elif key in ("lights", "stop", "perfectcue", "bar", "idle", "text", "blank_btn"):
-            dr[key] = not dr[key]
-        elif key == "cue_scale":
-            dr[key] = step_cue_scale(dr[key], step)
-        elif key == "mode":
-            dr[key] = "window" if dr[key] == "fullscreen" else "fullscreen"
-        elif key == "display":
-            n = max(1, len(self.r.pg.display.get_desktop_sizes()))
-            dr[key] = (dr[key] + step) % n
-        elif key == "web_port":
-            dr[key] = step_web_port(dr[key], step)
-        self.msg = ""
-
-    def _value_text(self, key):
-        dr = self.draft
-        if key in ("timer_port", "cue_port"):
-            p = dr[key]
-            if not p:
-                return "OFF"
-            desc = dict(self.ports).get(p)
-            return f"{p}  -  {desc}" if desc else f"{p}  (not connected)"
+            opts = [("", "OFF")]
+            for p, desc in self.ports:
+                opts.append((p, f"{p}  -  {desc}" if desc else p))
+            if cur and cur not in [v for v, _ in opts]:
+                opts.append((cur, f"{cur}  (not connected)"))   # configured but unplugged
+            return opts
         if key in ("timer_baud", "cue_baud"):
-            return f"{dr[key]}"
+            return [(b, str(b)) for b in BAUD_CHOICES]
         if key == "background":
-            return self.r._bg_name(dr[key])
+            return [(p, self.r._bg_name(p)) for p in self.r.bg_presets]
         if key == "perfectcue":
-            return "ON" if dr[key] else "OFF  (timer only)"
-        if key == "text":
-            return "SHOWN (pick items on the web page)" if dr[key] else "ALL HIDDEN"
-        if key == "idle":
-            return "SHOW TIME OF DAY" if dr[key] else "SHOW 'WAITING FOR TIMER'"
-        if key in ("lights", "stop", "bar"):
-            return "ON" if dr[key] else "OFF"
-        if key == "cue_scale":
-            return f"{round(dr[key] * 100)} %"
+            return [(True, "ON"), (False, "OFF  (timer only)")]
+        if key in ("lights", "bar", "stop"):
+            return [(True, "ON"), (False, "OFF")]
         if key == "blank_btn":
-            return "SHOWN (half width)" if dr[key] else "HIDDEN"
+            return [(True, "SHOWN (half width)"), (False, "HIDDEN")]
+        if key == "idle":
+            return [(True, "SHOW TIME OF DAY"), (False, "SHOW 'WAITING FOR TIMER'")]
+        if key == "text":
+            return [(True, "SHOWN (pick items on the web page)"), (False, "ALL HIDDEN")]
+        if key == "cue_scale":
+            vals = sorted(set(CUE_SCALES) | {clamp_cue_scale(cur)})
+            return [(v, f"{round(v * 100)} %") for v in vals]
         if key == "mode":
-            return "FULLSCREEN" if dr[key] == "fullscreen" else "WINDOW"
+            return [("window", "WINDOW"), ("fullscreen", "FULLSCREEN")]
         if key == "display":
             sizes = self.r.pg.display.get_desktop_sizes()
-            w, h = sizes[dr[key]] if dr[key] < len(sizes) else (0, 0)
-            return f"{dr[key]}   ({w} x {h})" + ("   main" if dr[key] == 0 else "")
+            return [(i, f"{i}   ({w} x {h})" + ("   main" if i == 0 else ""))
+                    for i, (w, h) in enumerate(sizes)]
         if key == "web_port":
-            port = dr[key] or ""
+            vals = sorted(set(WEB_PORT_CHOICES) | {int(cur or DEFAULT_WEB_PORT), self.r.web_port})
+            return [(v, f"{v}" + ("   (running now)" if v == self.r.web_port else "")) for v in vals]
+        return []
+
+    def _cycle(self, key, step):
+        """Left / Right: step to the next entry without opening the list."""
+        opts = [v for v, _ in self._options(key)]
+        if not opts:
+            return
+        cur = self.draft[key]
+        i = opts.index(cur) if cur in opts else 0
+        self.draft[key] = opts[(i + step) % len(opts)]
+        self.msg = ""
+
+    def _label_for(self, key):
+        cur = self.draft[key]
+        for v, label in self._options(key):
+            if v == cur and type(v) is type(cur):
+                return label
+        return str(cur)
+
+    def _value_text(self, key):
+        if key == "web_port":
+            port = self.draft[key] or ""
             if self.typing == "web_port":
                 return f"{port}_"                    # typing a port number
             if self.r.web is None:
                 return f"{port}   (web control off)"
-            return f"{port}" + ("   (current)" if port == self.r.web_port else "   (not applied yet)")
-        return ""
+            return f"{port}" + ("   (running now)" if port == self.r.web_port else "   (not applied yet)")
+        return self._label_for(key)
+
+    # ---- dropdown
+    def open_menu(self, i):
+        key = self.ROWS[i][0]
+        opts = self._options(key)
+        if not opts:
+            return
+        vals = [v for v, _ in opts]
+        cur = self.draft[key]
+        self.sel, self.typing, self.msg = i, None, ""
+        self.menu = {"row": i, "opts": opts, "pick": vals.index(cur) if cur in vals else 0, "scroll": 0}
+
+    def close_menu(self, pick=False):
+        m, self.menu = self.menu, None
+        if m and pick:
+            self.draft[self.ROWS[m["row"]][0]] = m["opts"][m["pick"]][0]
+            self.msg = ""
+
+    def wheel(self, dy):
+        if self.menu is not None:
+            self.menu["scroll"] -= dy
+        else:
+            self.sel = (self.sel - dy) % len(self.ROWS)
 
     def _status(self, key):
         """Live status next to the port rows."""
@@ -1328,6 +1343,30 @@ class SettingsPanel:
         pg = self.r.pg
         k = ev.key
         key = self.ROWS[self.sel][0]
+        typed = getattr(ev, "unicode", "")
+        if self.menu is not None:                    # the dropdown has the keyboard
+            m = self.menu
+            if key == "web_port" and typed.isdigit():
+                self.close_menu()                    # typing a port closes the list
+            else:
+                if k in (pg.K_ESCAPE, pg.K_LEFT):
+                    self.close_menu()
+                elif k in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE, pg.K_RIGHT):
+                    self.close_menu(pick=True)
+                elif k == pg.K_UP:
+                    m["pick"] = (m["pick"] - 1) % len(m["opts"])
+                elif k in (pg.K_DOWN, pg.K_TAB):
+                    m["pick"] = (m["pick"] + 1) % len(m["opts"])
+                elif k == pg.K_HOME:
+                    m["pick"] = 0
+                elif k == pg.K_END:
+                    m["pick"] = len(m["opts"]) - 1
+                elif k in (pg.K_F5, pg.K_r) and key in ("timer_port", "cue_port"):
+                    self.close_menu()
+                    self.refresh_ports()
+                    self.open_menu(self.sel)
+                    self.msg = f"Found {len(self.ports)} COM port(s)"
+                return
         if key == "web_port" and k not in (pg.K_ESCAPE, pg.K_RETURN, pg.K_KP_ENTER):
             ch = getattr(ev, "unicode", "")
             if ch.isdigit():                       # type any port number
@@ -1351,26 +1390,31 @@ class SettingsPanel:
             self.sel = (self.sel + 1) % len(self.ROWS)
         elif k == pg.K_LEFT:
             self._cycle(key, -1)
-        elif k in (pg.K_RIGHT, pg.K_SPACE):
+        elif k == pg.K_RIGHT:
             self._cycle(key, +1)
+        elif k == pg.K_SPACE:
+            self.open_menu(self.sel)
         elif k in (pg.K_F5, pg.K_r):
             self.refresh_ports()
             self.msg = f"Found {len(self.ports)} COM port(s)"
 
     def click(self, pos):
-        for rect, action in reversed(self.hits):     # buttons/arrows are drawn after their row
+        if self.menu is not None:                    # a click goes to the open list, or closes it
+            for rect, idx in self.menu_hits:
+                if rect.collidepoint(pos):
+                    self.menu["pick"] = idx
+                    self.close_menu(pick=True)
+                    return
+            self.close_menu()
+            return
+        for rect, action in reversed(self.hits):     # buttons are drawn after their row
             if rect.collidepoint(pos):
                 kind, arg = action
-                if not (kind in ("prev", "next") and self.ROWS[arg][0] == "web_port"):
-                    self.typing = None
+                self.typing = None
                 if kind == "row":
                     self.sel = arg
-                elif kind == "prev":
-                    self.sel = arg
-                    self._cycle(self.ROWS[arg][0], -1)
-                elif kind == "next":
-                    self.sel = arg
-                    self._cycle(self.ROWS[arg][0], +1)
+                elif kind == "open":
+                    self.open_menu(arg)
                 elif kind == "save":
                     self.apply_and_save()
                 elif kind == "cancel":
@@ -1379,6 +1423,68 @@ class SettingsPanel:
                     self.refresh_ports()
                     self.msg = f"Found {len(self.ports)} COM port(s)"
                 return
+
+    def _draw_menu(self, panel, u, fs):
+        """The open dropdown: the whole list, over the panel, scrolled to the current choice."""
+        r, pg = self.r, self.r.pg
+        m, anchor = self.menu, self._menu_anchor
+        key = self.ROWS[m["row"]][0]
+        opts, n = m["opts"], len(m["opts"])
+        bw = 2
+        item_h = max(20, min(int(anchor.height * 1.05), int(58 * u)))
+        gap = max(4, int(6 * u))
+        room_below = panel.bottom - gap - (anchor.bottom + gap)
+        room_above = (anchor.top - gap) - (panel.top + gap)
+        vis = max(1, min(n, max(room_below, room_above) // item_h))
+        menu_h = vis * item_h + 2 * bw
+        width = min(max(anchor.width, int(300 * u)), panel.width - 4 * gap)
+        x = max(panel.left + gap, min(anchor.left, panel.right - gap - width))
+        below = room_below >= menu_h or room_below >= room_above
+        y = (anchor.bottom + gap) if below else (anchor.top - gap - menu_h)
+        y = max(panel.top + gap, min(y, panel.bottom - gap - menu_h))
+        # keep the highlighted entry on screen
+        m["scroll"] = max(0, min(m["scroll"], n - vis))
+        if m["pick"] < m["scroll"]:
+            m["scroll"] = m["pick"]
+        elif m["pick"] >= m["scroll"] + vis:
+            m["scroll"] = m["pick"] - vis + 1
+
+        box = pg.Rect(x, y, width, menu_h)
+        shadow = pg.Surface(box.inflate(16, 16).size, pg.SRCALPHA)
+        pg.draw.rect(shadow, (0, 0, 0, 120), shadow.get_rect(), border_radius=14)
+        r.screen.blit(shadow, box.inflate(16, 16).topleft)
+        pg.draw.rect(r.screen, (36, 38, 45), box, border_radius=10)
+        pg.draw.rect(r.screen, (125, 130, 145), box, bw, border_radius=10)
+
+        self.menu_hits = []
+        cur = self.draft[key]
+        for j in range(m["scroll"], min(n, m["scroll"] + vis)):
+            val, label = opts[j]
+            it = pg.Rect(box.left + bw, box.top + bw + (j - m["scroll"]) * item_h,
+                         box.width - 2 * bw, item_h)
+            self.menu_hits.append((it, j))
+            if j == m["pick"]:
+                pg.draw.rect(r.screen, (56, 94, 150), it.inflate(-6, -3), border_radius=7)
+            tx = it.left + 14
+            if val == cur and type(val) is type(cur):     # a dot marks the current setting
+                pg.draw.circle(r.screen, (120, 225, 160), (tx + 3, it.centery), max(3, int(5 * u)))
+            tx += max(10, int(16 * u))
+            if key == "background":
+                sw = pg.Rect(0, 0, int(item_h * 0.5), int(item_h * 0.5))
+                sw.midleft = (tx, it.centery)
+                pg.draw.rect(r.screen, val, sw, border_radius=4)
+                pg.draw.rect(r.screen, (120, 120, 120), sw, 1, border_radius=4)
+                tx = sw.right + 12
+            r.text(self._ellipsis(label, fs, it.right - tx - 16), fs, (255, 255, 255),
+                   midleft=(tx, it.centery))
+        if n > vis:                                        # slim scrollbar
+            track = pg.Rect(box.right - max(5, int(8 * u)), box.top + bw + 4,
+                            max(3, int(4 * u)), menu_h - 2 * bw - 8)
+            pg.draw.rect(r.screen, (70, 72, 82), track, border_radius=3)
+            kh = max(12, int(track.height * vis / n))
+            ky = track.top + int((track.height - kh) * m["scroll"] / max(1, n - vis))
+            pg.draw.rect(r.screen, (150, 155, 170), pg.Rect(track.left, ky, track.width, kh),
+                         border_radius=3)
 
     def _ellipsis(self, txt, size, maxw):
         """Trim text to fit a width, with a trailing ... """
@@ -1403,6 +1509,7 @@ class SettingsPanel:
         pg.draw.rect(r.screen, (28, 28, 30), panel, border_radius=int(22 * u) + 4)
         pg.draw.rect(r.screen, (80, 80, 86), panel, 2, border_radius=int(22 * u) + 4)
         self.hits = []
+        self._menu_anchor = None
         fs = max(14, int(34 * u))
         small = max(12, int(24 * u))
         x0 = panel.left + int(40 * u) + 8
@@ -1418,9 +1525,12 @@ class SettingsPanel:
             notes.append(("No COM ports found - plug in the USB adapter and press R", c["red"]))
         if r.ports.simulated:
             notes.append(("Simulator running: port changes are saved but not opened", c["yellow"]))
-        notes.append((self.msg or "Up/Down: choose   Left/Right or click < >: change   "
-                                  "R: rescan ports   digits: type a web port",
-                      c["yellow"] if self.msg else c["label"]))
+        if self.menu is not None:
+            hint = "Up/Down: pick   Enter or click: choose   Esc: back to the settings"
+        else:
+            hint = ("Up/Down: row   Space or click: open the list   Left/Right: quick change   "
+                    "R: rescan ports   digits: type a web port")
+        notes.append((self.msg or hint, c["yellow"] if self.msg else c["label"]))
         if r.web_url:
             notes.append((f"Web control: {r.web_url}", c["label"]))
         line_h = small + max(5, int(9 * u))
@@ -1441,22 +1551,27 @@ class SettingsPanel:
             r.text(label, fs, (215, 215, 215), midleft=(x0, cy))
             vx = x0 + label_w
             vbox = pg.Rect(vx, row.top + 4, val_w, row.height - 8)
-            pg.draw.rect(r.screen, (16, 16, 18), vbox, border_radius=8)
-            ar = max(10, int(vbox.height * 0.8))
-            left = pg.Rect(vbox.left, vbox.top, ar, vbox.height)
-            right = pg.Rect(vbox.right - ar, vbox.top, ar, vbox.height)
-            for rect, sym, act in ((left, "<", "prev"), (right, ">", "next")):
-                pg.draw.rect(r.screen, (60, 62, 70), rect, border_radius=8)
-                r.text(sym, fs, (255, 255, 255), center=rect.center)
-                self.hits.append((rect, (act, i)))
-            txt = self._ellipsis(self._value_text(key), fs, vbox.width - 2 * ar - 16)
-            col = (255, 255, 255)
+            opened = self.menu is not None and self.menu["row"] == i
+            pg.draw.rect(r.screen, (24, 25, 30) if opened else (16, 16, 18), vbox, border_radius=8)
+            pg.draw.rect(r.screen, (125, 130, 145) if (opened or i == self.sel) else (56, 58, 66),
+                         vbox, 2, border_radius=8)
+            self.hits.append((vbox, ("open", i)))
+            if opened:
+                self._menu_anchor = vbox
+            ar = max(5, int(vbox.height * 0.17))          # the chevron that says "this opens a list"
+            ax = vbox.right - 2 * ar - 8
+            pg.draw.polygon(r.screen, (175, 180, 195),
+                            [(ax - ar, cy - ar), (ax + ar, cy - ar), (ax, cy + ar)])
+            tleft = vbox.left + 12
             if key == "background":
                 sw = pg.Rect(0, 0, int(vbox.height * 0.6), int(vbox.height * 0.6))
-                sw.midleft = (left.right + 10, cy)
+                sw.midleft = (vbox.left + 10, cy)
                 pg.draw.rect(r.screen, self.draft[key], sw, border_radius=4)
                 pg.draw.rect(r.screen, (120, 120, 120), sw, 1, border_radius=4)
-            r.text(txt, fs, col, center=(vbox.centerx, cy))
+                tleft = sw.right + 12
+            tright = ax - ar - 10
+            txt = self._ellipsis(self._value_text(key), fs, max(30, tright - tleft))
+            r.text(txt, fs, (255, 255, 255), center=((tleft + tright) // 2, cy))
             if key in ("cue_port", "cue_baud", "cue_scale", "blank_btn") and not self.draft["perfectcue"]:
                 r.text("(ignored - PerfectCue OFF)", small, c["label"], midleft=(vbox.right + 20, cy))
             elif key in ("timer_port", "cue_port") and self.draft[key]:
@@ -1479,6 +1594,8 @@ class SettingsPanel:
         r.text("SAVE  (Enter)", fs, (255, 255, 255), center=save.center)
         r.text("CANCEL  (Esc)", fs, (255, 255, 255), center=cancel.center)
         self.hits += [(save, ("save", None)), (cancel, ("cancel", None))]
+        if self.menu is not None and self._menu_anchor is not None:
+            self._draw_menu(panel, u, fs)
 
 
 # --------------------------------------------------------------------------- simulator
@@ -2637,6 +2754,8 @@ class Renderer:
                     running = False
                 elif ev.type == pg.KEYDOWN:
                     running = self.handle_key(ev)
+                elif ev.type == pg.MOUSEWHEEL and self.settings.open:
+                    self.settings.wheel(ev.y)
                 elif ev.type == pg.MOUSEBUTTONDOWN and self.settings.open:
                     if ev.button == 1:
                         self.settings.click(ev.pos)
@@ -2721,7 +2840,7 @@ def main():
     ap.add_argument("--window-size", metavar="WxH", help="window size, e.g. 1920x1080 (with --window)")
     ap.add_argument("--run-seconds", type=float, help=argparse.SUPPRESS)
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
-    ap.add_argument("--open-settings", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--open-settings", nargs="?", const="", metavar="ROW", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     log_path = os.path.join(app_dir(), "czechit_clock.log")
@@ -2773,8 +2892,10 @@ def main():
         ok, msg = renderer.start_web(args.web_port or wc.get("port", DEFAULT_WEB_PORT))
         if not ok:
             renderer._toast = (f"{msg}  -  press S to pick another", time.time() + 10.0)
-    if args.open_settings:
+    if args.open_settings is not None:
         renderer.settings.show()
+        if args.open_settings != "":                 # layout checks: open one row's list too
+            renderer.settings.open_menu(int(args.open_settings))
     if not args.sim:
         present = {p for p, _ in PortManager.available()}
         missing = [f"{cfg[r]['port']}" for r in PortManager.ROLES

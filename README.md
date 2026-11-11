@@ -54,11 +54,11 @@ To run without building: `pip install -r requirements.txt` (this installs pygame
 ## 3. Set up
 
 1. Plug in the USB adapters and start `CzechitClock.exe`. If a configured COM port isn't found, a message at the bottom of the screen tells you.
-2. Press **S** (or **F2**, or **right-click**) to open **Settings**:
-   - **Limitimer port / PerfectCue port:** click `<` `>` or use the Left/Right keys to step through the COM ports Windows can see. Each one shows its description, such as *USB-Enhanced-SERIAL CH343* for the Waveshare or *USB Serial Port* for an FTDI or DSAN KES-485 cable. Pick **OFF** for a device you aren't using.
+2. Press **S** (or **F2**, or **right-click**) to open **Settings**. Every setting there is a **dropdown**: click it (or press **Space** on it) and the whole list opens, with a dot next to the one in use. Click an entry, or move with Up/Down and press **Enter**, to choose it; **Esc** closes the list without changing anything. Up/Down moves between rows, the mouse wheel scrolls, and Left/Right still step through a row's values without opening the list.
+   - **Limitimer port / PerfectCue port:** the list holds every COM port Windows can see, each with its description, such as *USB-Enhanced-SERIAL CH343* for the Waveshare or *USB Serial Port* for an FTDI or DSAN KES-485 cable, plus **OFF** for a device you aren't using.
    - Next to each port, a status shows **RECEIVING DATA** (green), **open, no data yet** (yellow), or an error such as *not found* or *in use by another program*.
    - Plugged in an adapter after opening the panel? Press **R** to rescan.
-   - **Baud** (9600 for the DSAN ASCII protocol), **Background**, **Traffic lights**, **Stop at zero**, **Start in** (window or fullscreen) and **Display** are set here too.
+   - **Baud** (9600 for the DSAN ASCII protocol), **PerfectCue buttons**, **BLANK button**, **Background**, **Traffic lights**, **Progress bar**, **Stop at zero**, **No timer data**, **On-screen text**, **Start in** (window or fullscreen), **Display** and **Web port** are set here too, each from its own list.
    - **SAVE (Enter)** applies the changes immediately, without a restart, and writes them to `config.json`. **CANCEL (Esc)** throws them away.
 3. To see the raw data, run `CzechitClockConsole.exe --sniff COM5`, or press **D** in the clock for the debug overlay.
 4. Test without hardware by running `CzechitClock.exe --sim`.
@@ -252,7 +252,7 @@ To change the message presets, edit `display.message_presets` in `config.json`.
 
 The page is on **8080** unless you change it. Three ways to change it, all of which take effect at once:
 
-- **Settings (S) → Web port:** `<` `>` step through the usual ports, or just type the number you want. **SAVE** restarts the web server on it. If the port is already taken by something else, Settings says so and keeps the old one.
+- **Settings (S) → Web port:** pick one from the list, or just type the number you want. **SAVE** restarts the web server on it. If the port is already taken by something else, Settings says so and keeps the old one.
 - **Web page → This web page → Web port:** type a port and press **Change port**. The clock moves its server and the page follows itself to the new address.
 - **`config.json`:** `web.port`. **Save all settings** and the Settings panel's **SAVE** both write it here.
 
