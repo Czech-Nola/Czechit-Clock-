@@ -54,11 +54,11 @@ To run without building: `pip install -r requirements.txt` (this installs pygame
 ## 3. Set up
 
 1. Plug in the USB adapters and start `CzechitClock.exe`. If a configured COM port isn't found, a message at the bottom of the screen tells you.
-2. Press **S** (or **F2**, or **right-click**) to open **Settings**:
-   - **Limitimer port / PerfectCue port:** click `<` `>` or use the Left/Right keys to step through the COM ports Windows can see. Each one shows its description, such as *USB-Enhanced-SERIAL CH343* for the Waveshare or *USB Serial Port* for an FTDI or DSAN KES-485 cable. Pick **OFF** for a device you aren't using.
+2. Press **S** (or **F2**, or **right-click**) to open **Settings**. Every setting there is a **dropdown**: click it (or press **Space** on it) and the whole list opens, with a dot next to the one in use. Click an entry, or move with Up/Down and press **Enter**, to choose it; **Esc** closes the list without changing anything. Up/Down moves between rows, the mouse wheel scrolls, and Left/Right still step through a row's values without opening the list.
+   - **Limitimer port / PerfectCue port:** the list holds every COM port Windows can see, each with its description, such as *USB-Enhanced-SERIAL CH343* for the Waveshare or *USB Serial Port* for an FTDI or DSAN KES-485 cable, plus **OFF** for a device you aren't using.
    - Next to each port, a status shows **RECEIVING DATA** (green), **open, no data yet** (yellow), or an error such as *not found* or *in use by another program*.
    - Plugged in an adapter after opening the panel? Press **R** to rescan.
-   - **Baud** (9600 for the DSAN ASCII protocol), **Background**, **Traffic lights**, **Stop at zero**, **Start in** (window or fullscreen) and **Display** are set here too.
+   - **Baud** (9600 for the DSAN ASCII protocol), **PerfectCue buttons**, **BLANK button**, **Background**, **Traffic lights**, **Progress bar**, **Stop at zero**, **No timer data**, **On-screen text**, **Start in** (window or fullscreen), **Display** and **Web port** are set here too, each from its own list.
    - **SAVE (Enter)** applies the changes immediately, without a restart, and writes them to `config.json`. **CANCEL (Esc)** throws them away.
 3. To see the raw data, run `CzechitClockConsole.exe --sniff COM5`, or press **D** in the clock for the debug overlay.
 4. Test without hardware by running `CzechitClock.exe --sim`.
@@ -237,15 +237,28 @@ The clock runs a small web page, so you can control it from any **phone, tablet 
 
 1. When the clock starts, the key-hint bar and the Settings panel show its address, for example `http://192.168.1.50:8080`.
 2. Open that address in any browser. The page offers:
-   - **Live:** a preview of what's on screen: time, lights, progress bar, cue tiles and the current message.
+   - **Live:** the main window itself, mirrored. The clock works out what it is drawing and pushes it to the page as it happens, so the countdown, the time of day, the traffic lights, the progress bar, the NEXT / BACK / BLANK flashes and presenter messages appear here at the same moment they appear on screen. The preview uses the same layout, colours and window shape as the output, so what you see is what the room sees.
    - **Message to presenter:** type a message or tap a preset; pick a color; choose to show it until cleared or for 10 s, 30 s or 1 min; and optionally make it **flash** or fill the **full screen**. Then **Send**, and **Clear** when done. A normal message appears in a band above the clock and the clock keeps running underneath it. **Full screen** replaces the clock until you clear it.
    - **Display:** traffic lights, progress bar, stop at zero, PerfectCue, clock when no data, fullscreen, main display (remaining, elapsed or time of day), background color, and which output to use.
    - **Inputs:** Limitimer and PerfectCue port and baud, port rescan, and **Save all settings**.
+   - **This web page:** the **web port** (see below).
 3. Changes apply immediately. **Save all settings** makes them the defaults for the next start.
+
+**How it keeps up:** the page holds an event stream open (server-sent events) and the clock pushes each change down it, so nothing waits for the next poll. If a browser or network can't keep a stream open, the page falls back to polling on its own and the header says `polling` instead of `live`.
 
 To change the message presets, edit `display.message_presets` in `config.json`.
 
-**Security:** the page is open to anyone on the same network. To require a login, set `"web": {"password": "something"}` (any user name works). To change the port, set `web.port`; to switch the page off, set `web.enabled: false` or start with `--no-web`.
+### Web port
+
+The page is on **8080** unless you change it. Three ways to change it, all of which take effect at once:
+
+- **Settings (S) → Web port:** pick one from the list, or just type the number you want. **SAVE** restarts the web server on it. If the port is already taken by something else, Settings says so and keeps the old one.
+- **Web page → This web page → Web port:** type a port and press **Change port**. The clock moves its server and the page follows itself to the new address.
+- **`config.json`:** `web.port`. **Save all settings** and the Settings panel's **SAVE** both write it here.
+
+The new address is shown in the hint bar (`H`), in the Settings panel and on the web page. `--web-port 9000` on the command line overrides the config for one run.
+
+**Security:** the page is open to anyone on the same network. To require a login, set `"web": {"password": "something"}` (any user name works). To switch the page off, set `web.enabled: false` or start with `--no-web`.
 
 **Firewall:** if the clock PC answers ping but the page won't load from another device, Windows Firewall is blocking port 8080. `build_exe.bat` offers to add the rule for you. To add it by hand, open Command Prompt **as administrator** and run:
 ```
@@ -282,7 +295,7 @@ When the whole top row (label, program and time of day) is off, the clock grows 
 - **Every press flashes, even quick repeats.** Each press restarts the tile with a short white flash, so two or three fast clicks show as two or three separate flashes.
 - **The direction is visible.** **NEXT** fills in from left to right with chevrons sweeping right. **BACK** fills in from right to left with chevrons sweeping left. The tile then holds and fades out over `cue_flash_seconds` (1.4 s by default).
 - **Turning it off:** `"cue_animation": false` gives the plain solid flash. The flash still restarts on every press.
-- **Web preview:** the preview on the web page shows the same direction and repeat flashes.
+- **Web preview:** the preview on the web page runs the same wipe, at the same speed, as the press arrives.
 
 ## Repository layout
 

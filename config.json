@@ -180,7 +180,7 @@
   "log_raw": false,
   "_cue": "PerfectCue serial. RJ45 direct (Waveshare on the cue light's RJ45: pins 3/6 -> A+, 4/5 -> B-, 2/7 -> GND, never pins 1/8) = 19200. TP-2000X-PC adapter = 9600.",
   "_cue_blank_mode": "auto = follow the cue light's 2F/3F if it ever sends 2F, else each BLANK press toggles | follow | toggle",
-  "_web": "Web control page: open http://<this computer's IP>:8080 on any phone/tablet/laptop on the same network. Set a password to require a login (any user name).",
+  "_web": "Web control page: open http://<this computer's IP>:8080 on any phone/tablet/laptop on the same network. port: change it here, in Settings (S) -> Web port, or on the web page itself - the server moves to the new port straight away. Set a password to require a login (any user name).",
   "web": {
     "enabled": true,
     "port": 8080,
