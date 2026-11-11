@@ -63,7 +63,7 @@ except ImportError:  # simulator still works without pyserial
     list_ports = None
 
 APP_NAME = "Czechit Clock"
-VERSION = "1.13"
+VERSION = "1.14"
 
 
 def _in_mac_bundle() -> bool:
