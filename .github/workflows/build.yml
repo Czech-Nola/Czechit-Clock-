@@ -28,10 +28,14 @@ jobs:
 
   mac:
     strategy:
+      fail-fast: false            # one architecture failing must not cancel the other
       matrix:
         include:
-          - { os: macos-14, arch: apple-silicon }   # M1/M2/M3/M4
-          - { os: macos-13, arch: intel }
+          # GitHub keeps only the two newest macOS images: macos-14 retired on 2 Nov 2026 and
+          # macos-13 in Dec 2025, so those labels are refused and the job is cancelled at once.
+          # Build on macOS 15, not macos-latest: apps built on an older macOS still run on newer.
+          - { os: macos-15, arch: apple-silicon }   # M1/M2/M3/M4
+          - { os: macos-15-intel, arch: intel }     # Intel Macs
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
