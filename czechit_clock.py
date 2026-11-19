@@ -340,10 +340,13 @@ class Limitimer485:
         them live with no power cycle.  DIP 10 was moved as a negative control and changed
         nothing, as expected - it, 11 and 12 are not on the bus.
 
-        DIP 1, 2, 3 and 9 have never been seen to move; their bits agree with the switch
-        positions in the photo, which is corroboration, not proof.  DIP 7+8 is carried as
-        the *sound number* below, not as the two switch positions, which is why both
-        switches ON reads as 0 (None) rather than as two set bits.
+        DIP 7+8 is carried as the *sound number*, not as the two switch positions: moving
+        both to OFF set both of its bits (20 3F -> 21 7F), which is 3 = chime on DSAN's
+        table, where two switches ON is 0 = none.  That is also the only bit of the high
+        byte ever seen to move.
+
+        DIP 1, 2, 3 and 9 have never been moved; their bits agree with DSAN's label and
+        with the switch positions in the photo, which is corroboration, not proof.
         """
         return {"master": bool(lo & 0x01),               # DIP 1: master, else slave
                 "session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
@@ -2404,17 +2407,16 @@ class Renderer:
         else:
             src = "no heartbeat: these may be a display's own bytes"
             follow = "NOT followed" if self.follow_dip else "not followed"
-        return ["DIP {raw} ({src})   4:{cd}  5:{cont}  6:{loud}   [{follow}]".format(
+        return ["DIP {raw} ({src})   4:{cd}  5:{cont}  6:{loud}  7+8:{beep}   [{follow}]".format(
                     raw=dip["raw"], src=src, follow=follow,
                     cd="DOWN" if dip["count_down"] else "UP",
                     cont="CONTINUE" if dip["continue_after_zero"] else "STOP@0",
-                    loud="HIGH" if dip["beep_loud"] else "low"),
-                "    not flip-tested:  1:{mst}  2:P4 {sfmt}  3:P1-3 {pfmt}  7+8:{beep}  "
-                "9:{chg}".format(
+                    loud="HIGH" if dip["beep_loud"] else "low",
+                    beep=dip["beep_type"].upper()),
+                "    not flip-tested:  1:{mst}  2:P4 {sfmt}  3:P1-3 {pfmt}  9:{chg}".format(
                     mst="MASTER" if dip["master"] else "slave",
                     sfmt="MM:SS" if dip["session_minutes"] else "HH:MM",
                     pfmt="MM:SS" if dip["program_minutes"] else "HH:MM",
-                    beep=dip["beep_type"].upper(),
                     chg="changes allowed" if dip["permit_changes"] else "LOCKED")]
 
     def show(self, item: str) -> bool:

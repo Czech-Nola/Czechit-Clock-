@@ -75,7 +75,7 @@ The switch names and their ON/OFF meanings below are **DSAN's own**, from the la
 | 4 | COUNTING DIRECTION: Count Down (ON), Count Up (OFF) | byte 3 `& 0x08` | **confirmed** |
 | 5 | COUNTING BEHAVIOR: Continue after zero (ON), else stop | byte 3 `& 0x10` | **confirmed** |
 | 6 | SOUND VOLUME: High (ON) | byte 3 `& 0x20` | **confirmed** |
-| 7+8 | SELECT BEEP SOUNDS | **the sound number**, not the switches: byte 3 `& 0x40` is the low bit, byte 2 `& 0x01` the high bit | number agrees with the label, not flip-tested |
+| 7+8 | SELECT BEEP SOUNDS | **the sound number**, not the switches: byte 3 `& 0x40` is the low bit, byte 2 `& 0x01` the high bit | **confirmed** |
 | 9 | SETTINGS PERMISSION: allow time changes while the clock runs (ON) | byte 2 `& 0x20` | agrees with the label, not flip-tested |
 | 10 | TRANSMITTER: No Signal (OFF) | — | **confirmed absent**: moving it changed nothing |
 | 11+12 | WIRELESS COMMUNICATION (PRO-2000BT): channel | — | not on the bus |
@@ -89,7 +89,7 @@ The switch names and their ON/OFF meanings below are **DSAN's own**, from the la
 | ON | OFF | Ring | 2 |
 | OFF | OFF | Chime | 3 |
 
-so the frame carries the resulting **sound number**, which is why both switches ON reads as `0` rather than as two set bits. Every capture so far has `0` (None), which matches the photographed switch block with 7 and 8 both ON.
+so the frame carries the resulting **sound number**, which is why both switches ON reads as `0` rather than as two set bits. Moving **both to OFF** with everything else left on took `20 3F` to `21 7F` - both sound bits set, nothing else touched - which is 3, chime, exactly as the table says. That settles the mechanism, and it is the only bit of byte 2 ever seen to move.
 
 **A set bit means the switch is ON.** The 2026-11-19 run, all wired straight from the Limitimer:
 
@@ -101,12 +101,13 @@ so the frame carries the resulting **sound number**, which is why both switches 
 | `L-USB DIP-4-5-6-OFF` | 4, 5, 6 off | `20 07` |
 
 | `L-USB DIP-4-5-6-10-OFF` | 4, 5, 6, 10 off | `20 07` (unchanged) |
+| `L-USB DIP-7-8-OFF` | 7, 8 off, rest on | `21 7F` (both sound bits set) |
 
 Each switch cleared exactly its own bit and nothing else. **The switches are read live**: DIP 4 was moved without a power cycle and the byte followed immediately. **DIP 10 is the negative control**: moving it changed nothing at all, as the label's "TRANSMITTER" function and the absence of any spare bit both predict.
 
-The remaining switches have never been moved, but every one of their bits agrees with the photographed switch positions: 1 ON (master), 2 and 3 ON (MM:SS), 7 and 8 ON (sound number 0 = None), 9 ON (changes allowed). That is corroboration, not proof.
+The remaining switches - 1, 2, 3 and 9 - have never been moved, but every one of their bits agrees with the photographed switch positions: 1 ON (master), 2 and 3 ON (MM:SS), 9 ON (changes allowed). That is corroboration, not proof.
 
-**Byte 2** was `0x20` in every capture taken straight from the Limitimer (2026-10-04 and all five on 2026-11-19): bit 5 set, which is DIP 9 ON, matching the photo, with the sound's high bit clear. Nothing in it has been seen to move. The through-the-display captures are the only ones with other values (`0x1F`, `0x1E`) - see below.
+**Byte 2** is `0x20` with these switch positions: bit 5 set, which is DIP 9 ON, matching the photo, and the sound's high bit clear. Only that sound bit has been seen to move (`0x21` with DIP 7 and 8 off), so the byte does carry switch data rather than being a fixed marker, but bit 5 itself has never moved. The through-the-display captures are the only ones with other values (`0x1F`, `0x1E`) - see below.
 
 ## The large display regenerates the frame
 
@@ -147,7 +148,7 @@ Confirmed 2026-10-23: program 2 set to 2:00 and run for 30 s. Byte 5 = 1, byte 1
 - What **reset** looks like on the bus. In the 2026-10-23 test, elapsed stayed at 30 s after stop and reset.
 
 - The Beep (bit 2) and Blink (bit 1) meanings come from the order of the button presses on 2026-10-04, not from labelled notes.
-- DIP 1, 2, 3, 7, 8 and 9 have never been moved. Their bits match the label and the photographed switch positions, but a flip test would make them certain. DIP 7 or 8 is the interesting one, since it would also show whether the frame really carries the sound number rather than the switches.
+- DIP 1, 2, 3 and 9 have never been moved. Their bits match the label and the photographed switch positions, but a flip test would make them certain.
 - Bits 1-4 of byte 2, which are set only in the display's frames (`0x1E`, `0x1F`) and never in the Limitimer's (`0x20`). A device type or address?
 - What the rest of the display's byte 3 means.
 
