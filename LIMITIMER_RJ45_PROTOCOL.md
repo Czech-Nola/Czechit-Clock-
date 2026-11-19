@@ -34,7 +34,7 @@ A pair of frames repeats about every 180 ms:
 
 ### 2. Status (55 bytes): payload starts `00`
 
-Bytes 2 and 3 are **not fixed**: `20 7F` and `20 6F` were seen on 2026-10-04, `1F 4E` on 2026-10-22 on the same PRO-2000 with different settings. Recognise the status frame by its length (55 bytes), not by these bytes.
+Bytes 2 and 3 are the **DIP switches** (see below). `20 7F` is in the 2026-10-04 capture and `1F 4E` in the 2026-10-22 one, from the same PRO-2000 with different settings; `20 6F` was seen live on 2026-10-04 but is not in the committed samples. Recognise the status frame by its length (55 bytes), not by these bytes.
 
 | Byte | Meaning |
 |---|---|
@@ -47,9 +47,11 @@ Each program block (offset from the block start):
 
 | Offset | Field |
 |---|---|
-| +1,+2 | **total time**, in seconds |
-| +4,+5 | **sum-up time**, in seconds (when the yellow light comes on; never more than total) |
-| +7,+8 | **elapsed**, in seconds (keeps counting past total, which gives the overtime) |
+| +0,+1,+2 | **total time**, in seconds |
+| +3,+4,+5 | **sum-up time**, in seconds (when the yellow light comes on; never more than total) |
+| +6,+7,+8 | **elapsed**, in seconds (keeps counting past total, which gives the overtime) |
+
+Each time is **three** 7-bit bytes, `b0*16384 + b1*128 + b2`. The high byte is 0 for anything under 4:33:03, which is why two bytes were enough for every frame in these captures.
 
 Derived values:
 - `remaining = total - elapsed`. A negative value is overtime.
@@ -58,6 +60,33 @@ Derived values:
   - yellow when `0 < remaining <= sum-up`
   - red when `remaining <= 0`
   - off when the timer is stopped and elapsed is 0
+
+## Bytes 2 and 3: the DIP switches
+
+The PRO-2000's own DIP switches are broadcast in **every** status frame. Nothing has to be asked for them. The bit layout below is from the `dsan-py` / [Depili](https://gitlab.com/Depili/limitimer) reference implementation, **not** from DSAN, so treat it as unconfirmed.
+
+| DIP | Meaning | Bit |
+|---|---|---|
+| 1 | Mode | **not in the frame** |
+| 2 | Session (P4) shown as MM:SS, else HH:MM | byte 3 `& 0x02` |
+| 3 | P1-3 shown as MM:SS, else HH:MM | byte 3 `& 0x04` |
+| 4 | Count **down**, else count up | byte 3 `& 0x08` |
+| 5 | **Continue** past zero, else stop at zero | byte 3 `& 0x10` |
+| 6 | Beep loud, else quiet | byte 3 `& 0x20` |
+| 7+8 | Sound: 0 none, 1 buzz, 2 ring, 3 chime | byte 3 `& 0x40` is the LSB, byte 2 `& 0x01` the MSB |
+| 9 | Permit changes, else locked | byte 2 `& 0x20` |
+| 10 | RF | **not in the frame** |
+
+The two captures read as:
+
+| Capture | Bytes | Reads as |
+|---|---|---|
+| 2026-10-04 | `20 7F` | count down, continue past zero, loud, buzz, unlocked, both formats MM:SS |
+| 2026-10-22 | `1F 4E` | count down, stop at zero, quiet, chime, **locked**, both formats MM:SS |
+
+**What is not settled.** Bits 1-4 of byte 2 are unexplained: the 2026-10-22 capture has `0x1F`, so they are all set, and only bit 0 and bit 5 are claimed above. `20 7F` also decodes to every mapped switch being on, which is what an inverted reading would look like too, so the polarity is not proven. The strongest evidence so far is that `20 7F` and `20 6F` differ in exactly one bit, `0x10`, which is the continue-past-zero switch. One capture with a single switch deliberately flipped would settle both points.
+
+**Whose switches are these?** The controller's. The status frame carries the program times, the selected program and the ticker, which only the Limitimer knows, and the DIP bits ride in the same frame from the same transmitter. A large display wired between the Limitimer and the adapter is another listener on the same multi-drop bus, not the source: both captures contain only the two controller frame types (55-byte status, 6-byte heartbeat) and no third kind. A display's own settings, if it has any, are not in these bytes.
 
 ## Confirmed by the capture
 
@@ -78,8 +107,8 @@ Confirmed 2026-10-23: program 2 set to 2:00 and run for 30 s. Byte 5 = 1, byte 1
 - What **reset** looks like on the bus. In the 2026-10-23 test, elapsed stayed at 30 s after stop and reset.
 
 - The Beep (bit 2) and Blink (bit 1) meanings come from the order of the button presses on 2026-10-04, not from labelled notes.
-- Whether the Seconds-mode setting and the large signal light's display settings appear somewhere in the frame.
-- Timers longer than 4:33:03 (16383 s, the most two 7-bit bytes can hold). There may be a third byte.
+- Whether the Seconds-mode setting appears somewhere in the frame. The DIP switches do, in bytes 2 and 3 (above); the large display's own settings do not.
+- The DIP bit layout and polarity (see above), and bits 1-4 of byte 2.
 
 # PerfectCue RJ45 bus
 

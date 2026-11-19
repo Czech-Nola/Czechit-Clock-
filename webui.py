@@ -101,6 +101,7 @@ WEB_UI = r"""<!doctype html>
       <span>Timer: <b id="stTimer">–</b></span>
       <span>PerfectCue: <b id="stCue">–</b></span>
       <span>Window: <b id="stWin">–</b></span>
+      <span>Timer DIP: <b id="stDip">–</b></span>
     </div>
     <div class="feed" id="stFeed"></div>
   </section>
@@ -628,6 +629,13 @@ function render(s){
   $("#stCue").textContent = st.perfectcue ? (s.cue.port_status||"USB keys") : "off";
   $("#stWin").textContent = s.view.window[0] + " × " + s.view.window[1] +
      (st.fullscreen ? "  fullscreen" : "  window") + "  · display " + st.display;
+  const d = t.dip;
+  $("#stDip").textContent = !d ? "not reported (RJ45 direct only)"
+    : (d.count_down ? "count down" : "count up")
+      + " · " + (d.continue_after_zero ? "continue past zero" : "stop at zero")
+      + " · " + d.beep_type + (d.beep_loud ? " loud" : " quiet")
+      + " · " + (d.permit_changes ? "unlocked" : "locked")
+      + "  [" + d.raw + (t.follow_dip ? ", followed]" : "]");
   $("#stFeed").textContent = "TOTAL " + fmt(t.total_s) + "   ·   SUM-UP " + fmt(t.sumup_s) +
      "   ·   ELAPSED " + fmt(t.elapsed) + (t.overtime!=null ? "   ·   OVER " + fmt(t.overtime) : "");
   const m=s.message;

@@ -266,6 +266,19 @@ netsh advfirewall firewall add rule name="Czechit Clock web" dir=in action=allow
 ```
 The rule is for the port, not the .exe, so it keeps working after you rebuild. Change `8080` if you changed `web.port`. Always type `http://` in front of the address.
 
+## Following the Limitimer's DIP switches
+
+On an **RJ45 direct** connection the Limitimer broadcasts its own DIP switch settings in every status frame, so the clock can match the timer instead of being set up twice. Turn it on with `"timer": {"follow_dip": true}` in `config.json`:
+
+- **DIP 4** (count down / count up) sets the main field to **Remaining** or **Elapsed**.
+- **DIP 5** (stop at zero / continue) sets **Stop at zero**.
+
+It is edge-triggered: the clock follows a switch when it *moves*, so the `M` and `Z` keys, Settings and the web page still have the last word until it moves again. A change raises a toast saying what it followed.
+
+**It is off by default on purpose.** The bit layout is reverse-engineered from a third-party reference rather than DSAN documentation (see `LIMITIMER_RJ45_PROTOCOL.md`), and two of its details are unproven. Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes next to what they decode to, and the web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
+
+This needs the RJ45 direct wiring: a TP-2000X adapter speaks the ASCII protocol, which doesn't carry the switches, and the overlay then says so.
+
 ## Time of day when there's no timer data
 
 If no Limitimer data arrives, because the timer is unplugged, switched off or still connecting, the clock shows the **time of day** with a small "no timer data" note. It doesn't sit on a dead clock or a red warning. The countdown comes back as soon as data arrives. This is on by default. Switch it in Settings with **No timer data**, on the web page with **Clock when no data**, or with `display.idle_show_clock` in `config.json`.
