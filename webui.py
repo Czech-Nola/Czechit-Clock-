@@ -633,9 +633,9 @@ function render(s){
   $("#stDip").textContent = !d ? "not reported (RJ45 direct only)"
     : (d.count_down ? "count down" : "count up")
       + " · " + (d.continue_after_zero ? "continue past zero" : "stop at zero")
-      + " · " + d.beep_type + (d.beep_loud ? " loud" : " quiet")
-      + " · " + (d.permit_changes ? "unlocked" : "locked")
-      + "  [" + d.raw + (t.follow_dip ? ", followed]" : "]");
+      + " · " + (d.beep_loud ? "loud" : "quiet")
+      + "  [" + d.raw + (t.dip_direct ? "" : ", no heartbeat: may be a display's own bytes")
+      + (t.follow_dip ? (t.dip_direct ? ", followed" : ", not followed") : "") + "]";
   $("#stFeed").textContent = "TOTAL " + fmt(t.total_s) + "   ·   SUM-UP " + fmt(t.sumup_s) +
      "   ·   ELAPSED " + fmt(t.elapsed) + (t.overtime!=null ? "   ·   OVER " + fmt(t.overtime) : "");
   const m=s.message;

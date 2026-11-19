@@ -63,30 +63,50 @@ Derived values:
 
 ## Bytes 2 and 3: the DIP switches
 
-The PRO-2000's own DIP switches are broadcast in **every** status frame. Nothing has to be asked for them. The bit layout below is from the `dsan-py` / [Depili](https://gitlab.com/Depili/limitimer) reference implementation, **not** from DSAN, so treat it as unconfirmed.
+The PRO-2000's own DIP switches are broadcast in **every** status frame. Nothing has to be asked for them. The bit layout started as the `dsan-py` / [Depili](https://gitlab.com/Depili/limitimer) reading; three of the switches were then **confirmed on the bench on 2026-11-19** by moving one switch at a time.
 
-| DIP | Meaning | Bit |
+| DIP | Meaning | Bit | Status |
+|---|---|---|---|
+| 1 | Mode | — | not seen; byte 3 bit 0 was set in every direct capture |
+| 2 | Session (P4) MM:SS, else HH:MM | byte 3 `& 0x02` | unconfirmed, never seen to move |
+| 3 | P1-3 MM:SS, else HH:MM | byte 3 `& 0x04` | unconfirmed, never seen to move |
+| 4 | Count **down**, else count up | byte 3 `& 0x08` | **confirmed** |
+| 5 | **Continue** past zero, else stop at zero | byte 3 `& 0x10` | **confirmed** |
+| 6 | Beep loud, else quiet | byte 3 `& 0x20` | **confirmed** |
+| 7+8 | Sound: 0 none, 1 buzz, 2 ring, 3 chime | byte 3 `& 0x40` LSB, byte 2 `& 0x01` MSB | unconfirmed |
+| 9 | Permit changes, else locked | byte 2 `& 0x20` | **doubtful**: byte 2 was `0x20` in every direct capture |
+| 10 | RF | — | not seen |
+
+**A set bit means the switch is ON.** The 2026-11-19 run, all wired straight from the Limitimer:
+
+| Capture | Switches | Bytes |
 |---|---|---|
-| 1 | Mode | **not in the frame** |
-| 2 | Session (P4) shown as MM:SS, else HH:MM | byte 3 `& 0x02` |
-| 3 | P1-3 shown as MM:SS, else HH:MM | byte 3 `& 0x04` |
-| 4 | Count **down**, else count up | byte 3 `& 0x08` |
-| 5 | **Continue** past zero, else stop at zero | byte 3 `& 0x10` |
-| 6 | Beep loud, else quiet | byte 3 `& 0x20` |
-| 7+8 | Sound: 0 none, 1 buzz, 2 ring, 3 chime | byte 3 `& 0x40` is the LSB, byte 2 `& 0x01` the MSB |
-| 9 | Permit changes, else locked | byte 2 `& 0x20` |
-| 10 | RF | **not in the frame** |
+| `L-USB` baseline | all on | `20 3F` |
+| `L-USB DIP-6-OFF` | 6 off | `20 1F` |
+| `L-USB DIP-56-OFF` | 5, 6 off | `20 0F` |
+| `L-USB DIP-4-5-6-OFF` | 4, 5, 6 off | `20 07` |
 
-The two captures read as:
+Each switch cleared exactly its own bit and nothing else. **The switches are read live**: DIP 4 was moved without a power cycle and the byte followed immediately.
 
-| Capture | Bytes | Reads as |
+**Byte 2 is not what we thought.** It was `0x20` in every capture taken straight from the Limitimer (2026-10-04 and all four on 2026-11-19), so nothing in it has ever been seen to change. "DIP 9 = `0x20`" is therefore unproven, and the value looks more like a fixed marker for the source device. The 2026-10-22 and 2026-11-19 through-the-display captures are the only ones with other values (`0x1F`, `0x1E`) - see below.
+
+## The large display regenerates the frame
+
+Wiring the adapter **after** a large display (Limitimer → display → RS-485) does **not** give you the Limitimer's bus. The display is an active repeater with its own output, and what it sends differs:
+
+| | Straight from the Limitimer | Through the display |
 |---|---|---|
-| 2026-10-04 | `20 7F` | count down, continue past zero, loud, buzz, unlocked, both formats MM:SS |
-| 2026-10-22 | `1F 4E` | count down, stop at zero, quiet, chime, **locked**, both formats MM:SS |
+| Status frame interval | 180 ms | **100 ms** |
+| Ticker (byte 4) per frame | +2 (sometimes +1) | **+1, every tick** |
+| 6-byte heartbeat | 1 per status frame | **none at all** |
+| Byte 2 | `20` | **`1E`** (`1F` on 2026-10-22) |
+| Byte 3 | `3F` | **`0E`** |
+| Program times, running flags | live | live, identical |
+| CRC | valid | valid (recomputed) |
 
-**What is not settled.** Bits 1-4 of byte 2 are unexplained: the 2026-10-22 capture has `0x1F`, so they are all set, and only bit 0 and bit 5 are claimed above. `20 7F` also decodes to every mapped switch being on, which is what an inverted reading would look like too, so the polarity is not proven. The strongest evidence so far is that `20 7F` and `20 6F` differ in exactly one bit, `0x10`, which is the continue-past-zero switch. One capture with a single switch deliberately flipped would settle both points.
+The clincher: on 2026-11-19 the two baselines were captured 2.5 minutes apart with **P1 running the whole time** - it reads 0 s elapsed at 14:57:13 in the first and 149 s at 14:59:42 in the second, exactly the wall-clock gap. The timer was never powered down and no switch was touched, yet the config bytes changed. They are the display's own.
 
-**Whose switches are these?** The controller's. The status frame carries the program times, the selected program and the ticker, which only the Limitimer knows, and the DIP bits ride in the same frame from the same transmitter. A large display wired between the Limitimer and the adapter is another listener on the same multi-drop bus, not the source: both captures contain only the two controller frame types (55-byte status, 6-byte heartbeat) and no third kind. A display's own settings, if it has any, are not in these bytes.
+So the config bytes are the **Limitimer's** only on a direct connection. The heartbeat is the tell: it is only ever present on a direct feed, which is what `timer.follow_dip` keys on before following anything.
 
 ## Confirmed by the capture
 
@@ -107,8 +127,10 @@ Confirmed 2026-10-23: program 2 set to 2:00 and run for 30 s. Byte 5 = 1, byte 1
 - What **reset** looks like on the bus. In the 2026-10-23 test, elapsed stayed at 30 s after stop and reset.
 
 - The Beep (bit 2) and Blink (bit 1) meanings come from the order of the button presses on 2026-10-04, not from labelled notes.
-- Whether the Seconds-mode setting appears somewhere in the frame. The DIP switches do, in bytes 2 and 3 (above); the large display's own settings do not.
-- The DIP bit layout and polarity (see above), and bits 1-4 of byte 2.
+- Whether the Seconds-mode setting appears somewhere in the frame.
+- DIP 1, 2, 3, 7, 8, 9 and 10: none of them has been seen to move. DIP 1 and 10 would be the quickest to settle, since the reading says they are not on the bus at all - flip one and nothing should change.
+- What byte 2 actually is. `0x20` from the Limitimer, `0x1E`/`0x1F` from the display: a source marker rather than switches?
+- What the display's own byte 3 means, and whether it ever mirrors the Limitimer's switches.
 
 # PerfectCue RJ45 bus
 

@@ -273,9 +273,13 @@ On an **RJ45 direct** connection the Limitimer broadcasts its own DIP switch set
 - **DIP 4** (count down / count up) sets the main field to **Remaining** or **Elapsed**.
 - **DIP 5** (stop at zero / continue) sets **Stop at zero**.
 
+Both are confirmed from bench captures: each switch clears exactly its own bit, and the Limitimer re-reads them live, with no power cycle.
+
 It is edge-triggered: the clock follows a switch when it *moves*, so the `M` and `Z` keys, Settings and the web page still have the last word until it moves again. A change raises a toast saying what it followed.
 
-**It is off by default on purpose.** The bit layout is reverse-engineered from a third-party reference rather than DSAN documentation (see `LIMITIMER_RJ45_PROTOCOL.md`), and two of its details are unproven. Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes next to what they decode to, and the web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
+**Plug the adapter into the Limitimer, not into a large display.** A display between the timer and the adapter is an active repeater: it regenerates the status frame with its **own** config bytes, so the switches you would be following are the display's. The clock spots this - only a direct feed carries the Limitimer's 6-byte heartbeat - and refuses to follow anything without it, saying so in the debug overlay and on the web page.
+
+**It is off by default on purpose.** DIP 4, 5 and 6 are confirmed, but the rest of the byte is still the third-party reading and some of it looks wrong (see `LIMITIMER_RJ45_PROTOCOL.md`). Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to, with the unconfirmed half on its own line. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
 
 This needs the RJ45 direct wiring: a TP-2000X adapter speaks the ASCII protocol, which doesn't carry the switches, and the overlay then says so.
 

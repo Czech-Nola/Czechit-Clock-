@@ -285,6 +285,7 @@ class Limitimer485:
         self.buf = bytearray()
         self.good = 0
         self.bad = 0
+        self.beats = 0                   # 6-byte polls: only seen straight from the Limitimer
 
     def feed(self, data: bytes):
         """Return decoded status dicts for every complete, CRC-valid frame."""
@@ -314,8 +315,12 @@ class Limitimer485:
                 self.bad += 1
                 continue
             self.good += 1
+            if len(frame) == 6 and frame[1] == 0x10:
+                self.beats += 1
+                continue
             st = self.decode(frame)
             if st:
+                st["beats"] = self.beats
                 out.append(st)
         return out
 
@@ -323,10 +328,14 @@ class Limitimer485:
     def dip(cls, hi: int, lo: int) -> dict:
         """The Limitimer's DIP switches, broadcast in bytes 2-3 of every status frame.
 
-        Bit layout from the dsan-py / Depili reference, not from DSAN documentation, so
-        treat it as unconfirmed: "timer.follow_dip" is off by default and the D overlay
-        always shows the raw bytes next to the reading.  DIP 1 (mode) and DIP 10 (RF) are
-        not on the bus.  Bits 1-4 of the high byte are unexplained (0x1F seen).
+        DIP 4, 5 and 6 are confirmed from captures taken on 2026-11-19 with one switch
+        moved at a time: each cleared exactly its own bit in the low byte, and the reading
+        followed immediately, with no power cycle.  A set bit means the switch is ON.
+
+        The rest is still the dsan-py / Depili reading and is NOT confirmed: the high byte
+        was 0x20 in every direct capture, so DIP 9 and the sound MSB have never been seen
+        to move, and the low byte's bit 0 (DIP 1?), bits 1-2 (DIP 2/3) and bit 6 (sound
+        LSB) are untested.  See LIMITIMER_RJ45_PROTOCOL.md.
         """
         return {"session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
                 "program_minutes": bool(lo & 0x04),      # DIP 3: P1-3 as MM:SS, else HH:MM
@@ -353,7 +362,7 @@ class Limitimer485:
         flags = f[cls.BLOCKS[sel] - 2]
         return {"program": sel, "running": bool(flags & 1), "programs": progs,
                 "beep": bool(flags & 4), "blink": bool(flags & 2), "raw_flags": flags,
-                "dip": cls.dip(f[2], f[3]),
+                "dip": cls.dip(f[2], f[3]), "cfg_hi": f[2],
                 "mode_byte": f[3], "frame_id": f"{f[2]:02X} {f[3]:02X}"}
 
 
@@ -407,6 +416,7 @@ class ShowState:
         self.over_device = None    # overtime seconds if the Limitimer itself reports it
         self.running = None        # RJ45-direct only: Limitimer start/stop state
         self.dip = None            # RJ45-direct only: the Limitimer's DIP switches
+        self.dip_direct = False    # heartbeat seen = the Limitimer itself, not a repeater
         self.cue_enabled = True    # PerfectCue master switch
         self.checksum_errors = {"timer": 0, "cue": 0}
         self.unknown = {"timer": 0, "cue": 0}
@@ -497,6 +507,7 @@ class Dispatcher:
                 st.zero_at = 0.0
             st.rem_secs = rem
             st.dip = d.get("dip")
+            st.dip_direct = bool(d.get("beats"))
         st.bump()
 
     # Limitimer ------------------------------------------------------------
@@ -2015,13 +2026,19 @@ class Renderer:
         t = time.strftime("%I:%M:%S %p")
         return t[1:] if t.startswith("0") else t
 
-    def _apply_dip(self, dip):
+    def _apply_dip(self, dip, direct):
         """Follow the Limitimer's own DIP switches (config: timer.follow_dip).
+
+        Only on a feed straight from the Limitimer, which is the one that carries the
+        6-byte heartbeat.  A large display between the timer and the adapter regenerates
+        the status frame with its *own* config bytes (captured 2026-11-19: the timer kept
+        running across the re-wire, no switch was touched, and the bytes still changed),
+        so following those would follow the display's settings instead of the timer's.
 
         Edge-triggered: only a change on the bus moves the setting, so the M and Z keys,
         Settings and the web page still have the last word until the switches move again.
         """
-        if not dip:
+        if not dip or not direct:
             return
         key = (dip["count_down"], dip["continue_after_zero"])
         if key == self._dip_applied:
@@ -2056,6 +2073,7 @@ class Renderer:
             fwd_n, rev_n = st.fwd_count, st.rev_count
             rem_secs, zero_at, over_device = st.rem_secs, st.zero_at, st.over_device
             blink_mode, running, dip = st.blink_mode, st.running, st.dip
+            dip_direct = st.dip_direct
             raw = list(st.raw)
             ck, unk, ports = dict(st.checksum_errors), dict(st.unknown), dict(st.port_status)
 
@@ -2161,6 +2179,7 @@ class Renderer:
                 "sec_kind": sec_kind, "sec_items": sec_items, "overtime_slot": overtime_slot,
                 "msg": msg, "beep_at": beep_at, "timer_rx": timer_rx, "cue_rx": cue_rx,
                 "zero_at": zero_at, "over_device": over_device, "dip": dip,
+                "dip_direct": dip_direct,
                 "ports": ports, "raw": raw, "ck": ck, "unk": unk}
 
     def draw(self):
@@ -2168,7 +2187,7 @@ class Renderer:
         W, H = self.screen.get_size()
         v = self._derive()
         if self.follow_dip:
-            self._apply_dip(v["dip"])
+            self._apply_dip(v["dip"], v["dip_direct"])
         now = v["now"]
         lamps, timer_ok, prim = v["lamps"], v["timer_ok"], v["prim"]
         overtime, elapsed, total_secs = v["overtime"], v["elapsed"], v["total"]
@@ -2343,8 +2362,7 @@ class Renderer:
                      f"cue:   {ports.get('cue', 'sim/off')}   ck-err {ck['cue']}  unknown {unk['cue']}",
                      f"remaining={v['rem']}  zero_at={'yes' if v['zero_at'] else 'no'}  "
                      f"overtime={overtime}  (device-reported={v['over_device'] is not None})",
-                     f"DIP: {self._dip_text(v['dip'])}"
-                     f"   [{'following' if self.follow_dip else 'not followed'}]",
+                     ] + self._dip_lines(v["dip"], v["dip_direct"]) + [
                      "", "last messages:"] + v["raw"]
             y = pad
             for ln in lines:
@@ -2367,19 +2385,26 @@ class Renderer:
             pg.draw.rect(self.screen, (40, 40, 40), box.inflate(int(24 * u), int(12 * u)), border_radius=int(10 * u))
             self.screen.blit(surf, box)
 
-    @staticmethod
-    def _dip_text(dip) -> str:
-        """One line of DIP readout for the debug overlay."""
+    def _dip_lines(self, dip, direct) -> list:
+        """Two lines of DIP readout for the debug overlay: the confirmed switches and
+        where the bytes came from, then the still-unconfirmed reading."""
         if not dip:
-            return "no RJ45 status frame yet (ASCII adapters don't carry it)"
-        return ("{raw}  ->  4:{cd}  5:{cont}  6:{loud}  7+8:{beep}  9:{chg}  "
-                "3:P1-3 {pfmt}  2:P4 {sfmt}").format(
-            raw=dip["raw"], cd="DOWN" if dip["count_down"] else "UP",
-            cont="CONTINUE" if dip["continue_after_zero"] else "STOP@0",
-            loud="LOUD" if dip["beep_loud"] else "quiet", beep=dip["beep_type"].upper(),
-            chg="unlocked" if dip["permit_changes"] else "LOCKED",
-            pfmt="MM:SS" if dip["program_minutes"] else "HH:MM",
-            sfmt="MM:SS" if dip["session_minutes"] else "HH:MM")
+            return ["DIP: no RJ45 status frame yet (ASCII adapters don't carry it)"]
+        if direct:
+            src, follow = "Limitimer", ("following" if self.follow_dip else "not followed")
+        else:
+            src = "no heartbeat: these may be a display's own bytes"
+            follow = "NOT followed" if self.follow_dip else "not followed"
+        return ["DIP {raw} ({src})   4:{cd}  5:{cont}  6:{loud}   [{follow}]".format(
+                    raw=dip["raw"], src=src, follow=follow,
+                    cd="DOWN" if dip["count_down"] else "UP",
+                    cont="CONTINUE" if dip["continue_after_zero"] else "STOP@0",
+                    loud="LOUD" if dip["beep_loud"] else "quiet"),
+                "    unconfirmed:  7+8:{beep}  9:{chg}  3:P1-3 {pfmt}  2:P4 {sfmt}".format(
+                    beep=dip["beep_type"].upper(),
+                    chg="unlocked" if dip["permit_changes"] else "LOCKED",
+                    pfmt="MM:SS" if dip["program_minutes"] else "HH:MM",
+                    sfmt="MM:SS" if dip["session_minutes"] else "HH:MM")]
 
     def show(self, item: str) -> bool:
         """Is this on-screen text item switched on?"""
@@ -2557,6 +2582,7 @@ class Renderer:
                       "elapsed": v["elapsed"], "overtime": v["overtime"],
                       "total_s": v["total"], "sumup_s": v["sumup"],
                       "dip": v["dip"], "follow_dip": self.follow_dip,
+                      "dip_direct": v["dip_direct"],
                       "port_status": v["ports"].get("timer", "")},
             "cue": {"next": v["fwd_age"] is not None, "back": v["rev_age"] is not None,
                     "blank": bool(v["blank"]), "port_status": v["ports"].get("cue", ""),
