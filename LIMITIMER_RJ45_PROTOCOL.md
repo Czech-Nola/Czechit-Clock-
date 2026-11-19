@@ -34,7 +34,7 @@ A pair of frames repeats about every 180 ms:
 
 ### 2. Status (55 bytes): payload starts `00`
 
-Bytes 2 and 3 are the **DIP switches** (see below). `20 7F` is in the 2026-10-04 capture and `1F 4E` in the 2026-10-22 one, from the same PRO-2000 with different settings; `20 6F` was seen live on 2026-10-04 but is not in the committed samples. Recognise the status frame by its length (55 bytes), not by these bytes.
+Bytes 2 and 3 are the **config bytes**: the DIP switches when the frame comes straight from the Limitimer, and the display's own when it has been through one (both below). `20 7F` is in the 2026-10-04 capture, `20 3F` in the 2026-11-19 direct one; `1F 4E` in the 2026-10-22 capture and `1E 0E` in the 2026-11-19 one taken through the display - and neither of those two has a single heartbeat frame, which is why the 2026-10-22 capture is now assumed to have been taken through the display as well. `20 6F` was seen live on 2026-10-04 but is not in the committed samples. Recognise the status frame by its length (55 bytes), not by these bytes.
 
 | Byte | Meaning |
 |---|---|
