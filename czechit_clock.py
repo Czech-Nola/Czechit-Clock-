@@ -328,20 +328,29 @@ class Limitimer485:
     def dip(cls, hi: int, lo: int) -> dict:
         """The Limitimer's DIP switches, broadcast in bytes 2-3 of every status frame.
 
-        DIP 4, 5 and 6 are confirmed from captures taken on 2026-11-19 with one switch
-        moved at a time: each cleared exactly its own bit in the low byte, and the reading
-        followed immediately, with no power cycle.  A set bit means the switch is ON.
+        Switch names and ON/OFF meanings are DSAN's own, from the label on the back of a
+        PRO-2000 (photographed 2026-11-19).  It carries twelve switches:
 
-        The rest is still the dsan-py / Depili reading and is NOT confirmed: the high byte
-        was 0x20 in every direct capture, so DIP 9 and the sound MSB have never been seen
-        to move, and the low byte's bit 0 (DIP 1?), bits 1-2 (DIP 2/3) and bit 6 (sound
-        LSB) are untested.  See LIMITIMER_RJ45_PROTOCOL.md.
+            1 slave/master   2 P4 MM:SS      3 P1-3 MM:SS   4 count down
+            5 continue past zero             6 sound high   7+8 beep sound
+            9 allow changes while running   10 transmitter  11+12 wireless channel (BT)
+
+        Confirmed by moving one switch at a time, 2026-11-19: DIP 4, 5 and 6 each clear
+        exactly their own bit in the low byte, a set bit means ON, and the timer re-reads
+        them live with no power cycle.  DIP 10 was moved as a negative control and changed
+        nothing, as expected - it, 11 and 12 are not on the bus.
+
+        DIP 1, 2, 3 and 9 have never been seen to move; their bits agree with the switch
+        positions in the photo, which is corroboration, not proof.  DIP 7+8 is carried as
+        the *sound number* below, not as the two switch positions, which is why both
+        switches ON reads as 0 (None) rather than as two set bits.
         """
-        return {"session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
+        return {"master": bool(lo & 0x01),               # DIP 1: master, else slave
+                "session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
                 "program_minutes": bool(lo & 0x04),      # DIP 3: P1-3 as MM:SS, else HH:MM
                 "count_down": bool(lo & 0x08),           # DIP 4: count down, else count up
                 "continue_after_zero": bool(lo & 0x10),  # DIP 5
-                "beep_loud": bool(lo & 0x20),            # DIP 6
+                "beep_loud": bool(lo & 0x20),            # DIP 6: sound volume high
                 "beep_type": cls.BEEP_TYPES[((lo & 0x40) >> 6) | ((hi & 0x01) << 1)],  # DIP 7+8
                 "permit_changes": bool(hi & 0x20),       # DIP 9
                 "raw": f"{hi:02X} {lo:02X}"}
@@ -2399,12 +2408,14 @@ class Renderer:
                     raw=dip["raw"], src=src, follow=follow,
                     cd="DOWN" if dip["count_down"] else "UP",
                     cont="CONTINUE" if dip["continue_after_zero"] else "STOP@0",
-                    loud="LOUD" if dip["beep_loud"] else "quiet"),
-                "    unconfirmed:  7+8:{beep}  9:{chg}  3:P1-3 {pfmt}  2:P4 {sfmt}".format(
-                    beep=dip["beep_type"].upper(),
-                    chg="unlocked" if dip["permit_changes"] else "LOCKED",
+                    loud="HIGH" if dip["beep_loud"] else "low"),
+                "    not flip-tested:  1:{mst}  2:P4 {sfmt}  3:P1-3 {pfmt}  7+8:{beep}  "
+                "9:{chg}".format(
+                    mst="MASTER" if dip["master"] else "slave",
+                    sfmt="MM:SS" if dip["session_minutes"] else "HH:MM",
                     pfmt="MM:SS" if dip["program_minutes"] else "HH:MM",
-                    sfmt="MM:SS" if dip["session_minutes"] else "HH:MM")]
+                    beep=dip["beep_type"].upper(),
+                    chg="changes allowed" if dip["permit_changes"] else "LOCKED")]
 
     def show(self, item: str) -> bool:
         """Is this on-screen text item switched on?"""
