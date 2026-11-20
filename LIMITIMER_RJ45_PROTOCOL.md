@@ -129,7 +129,29 @@ Read with the table above, the display announces itself as a **slave** (byte 3 b
 
 **Proved on 2026-11-20 with the display alone** - the Limitimer unplugged entirely. The display still transmits: 214 CRC-valid status frames in 21 s, one every 100 ms, the ticker stepping by one, no heartbeat, and the config bytes `1E 0E`, byte for byte the same as when the timer was attached. So those bytes are the display's own, not anything passed through from the timer.
 
-That capture also shows what a display does with no timer feeding it: all four programs frozen at the same value (15:31 here), nothing running, for the whole capture. The frames stay well-formed and the CRC stays valid, so **an app listening downstream of a display cannot tell a dead timer from a live one by the data alone** - it just sees a clock that never moves. Only the heartbeat distinguishes the real thing.
+### What the display puts in the program fields when no timer is attached
+
+All four program blocks held the same value, 931, for the whole capture, with nothing running. That is not a stale program time: **it is the display's own time-of-day clock**. The ASL4-ND3's switch 9 is CLOCK ENABLE, "display clock when timer is off", and the display was indeed showing 15:31.
+
+931 renders as `15:31` whether it is read as minutes (15 h 31) or as seconds (15 min 31), because 931 = 15x60 + 31 either way, so the digits come out the same however the field is scaled. The value held steady across the 13:24:40 - 13:25:01 capture, which a clock ticking once a minute can easily do.
+
+So downstream of a display with the timer off, this app shows a static `15:31` - digits that match what the display itself is showing, but a wall clock, not a countdown. The frames stay well-formed and the CRC stays valid, so **an app listening downstream of a display cannot tell a dead timer from a live one by the data alone**. Only the heartbeat distinguishes the real thing.
+
+### The display's own switches
+
+From the label on an ASL4-ND3 (`*` = DSAN's default):
+
+| Switch | ASL4-ND3 label |
+|---|---|
+| 1, 2, 3, 4 | DISPLAY PROGRAMS: show program 1-4, ON* / OFF each |
+| 5 | COUNT BEHAVIOUR: *count past 0:00 / stop at 0:00 |
+| 6 | CLOCK: *12 hour / 24 hour |
+| 7, 8 | N/A |
+| 9 | CLOCK ENABLE: display clock when timer is off / display blank when timer is off |
+| 10 | turn the PRO-2000BT wireless transceiver on/off |
+| 11+12 | Bluetooth channel, matched with 11+12 on the timer |
+
+This is a **different set of switches from the timer's** - programs, clock format and Bluetooth, against the timer's direction, sound and permission. So the display's `1E 0E` cannot be read with the timer's table at all, and the readings it appears to give there ("stop at zero", "low volume") are meaningless coincidences of the bit positions. Which bit of `1E 0E` is which display switch is unknown; it would take the same one-at-a-time flip test on the display to find out.
 
 So the config bytes are the **Limitimer's** only on a direct connection. The heartbeat is the tell: it is only ever present on a direct feed, which is what `timer.follow_dip` keys on before following anything.
 
