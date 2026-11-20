@@ -266,6 +266,25 @@ netsh advfirewall firewall add rule name="Czechit Clock web" dir=in action=allow
 ```
 The rule is for the port, not the .exe, so it keeps working after you rebuild. Change `8080` if you changed `web.port`. Always type `http://` in front of the address.
 
+## Following the Limitimer's DIP switches
+
+On an **RJ45 direct** connection the Limitimer broadcasts its own DIP switch settings in every status frame, so the clock can match the timer instead of being set up twice. Turn it on with `"timer": {"follow_dip": true}` in `config.json`:
+
+- **DIP 4** (count down / count up) sets the main field to **Remaining** or **Elapsed**.
+- **DIP 5** (stop at zero / continue) sets **Stop at zero**.
+
+Both are confirmed from bench captures: each switch clears exactly its own bit, and the Limitimer re-reads them live, with no power cycle.
+
+It is edge-triggered: the clock follows a switch when it *moves*, so the `M` and `Z` keys, Settings and the web page still have the last word until it moves again. A change raises a toast saying what it followed.
+
+**Plug the adapter into the Limitimer, not into a large display.** A display between the timer and the adapter is an active repeater: it regenerates the status frame with its **own** config bytes, so the switches you would be following are the display's. Captured with the timer unplugged altogether, the display keeps sending the same bytes, which settles whose they are. The clock spots this - only a direct feed carries the Limitimer's 6-byte heartbeat - and refuses to follow anything without it, saying so in the debug overlay and on the web page.
+
+There is a second reason to wire to the timer: a display with **no** timer feeding it still sends perfectly valid frames. DSAN's displays have a "display clock when timer is off" switch of their own, and when it is on they put their **time of day** into the program fields. Downstream of a display, a dead or unplugged timer therefore looks like a timer frozen at some plausible value, instead of raising "no timer data".
+
+**It is off by default on purpose.** DIP 4, 5, 6 and 7+8 are confirmed by moving one switch at a time, and DIP 10 by moving it and seeing nothing change; 1, 2, 3 and 9 agree with DSAN's own label on the back of the timer but have not been flip-tested (see `LIMITIMER_RJ45_PROTOCOL.md`). Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to, with the unconfirmed half on its own line. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
+
+This needs the RJ45 direct wiring: a TP-2000X adapter speaks the ASCII protocol, which doesn't carry the switches, and the overlay then says so.
+
 ## Time of day when there's no timer data
 
 If no Limitimer data arrives, because the timer is unplugged, switched off or still connecting, the clock shows the **time of day** with a small "no timer data" note. It doesn't sit on a dead clock or a red warning. The countdown comes back as soon as data arrives. This is on by default. Switch it in Settings with **No timer data**, on the web page with **Clock when no data**, or with `display.idle_show_clock` in `config.json`.

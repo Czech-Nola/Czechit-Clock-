@@ -1,11 +1,13 @@
 {
   "_help": "Edit and restart. Run 'CzechitClockConsole.exe --list-ports' to find COM numbers. display.index: 0 = main monitor, 1 = second output (HDMI), etc.",
   "_timer": "Limitimer. RJ45 direct (Waveshare on the signal-light jack) = 19200. TP-2000X adapter = 9600. protocol: auto | rs485 | ascii",
+  "_follow_dip": "RJ45 direct only. true = the clock follows the Limitimer's own DIP switches: DIP 4 sets count down / count up (primary_field) and DIP 5 sets stop at zero / keep counting (stop_at_zero). The switches are read from bytes 2-3 of the status frame; that bit layout comes from a third-party reference and is not confirmed by DSAN, so this is off by default. Press D on the clock to see the reading and the raw bytes.",
   "timer": {
     "enabled": true,
     "port": "COM3",
     "baud": 19200,
-    "protocol": "auto"
+    "protocol": "auto",
+    "follow_dip": false
   },
   "_perfectcue": "Master switch. false = timer only: the BACK/BLANK/NEXT panel is hidden (the clock gets bigger) and PerfectCue keys/port are ignored. Also in Settings (S) or live with the P key.",
   "perfectcue": {
