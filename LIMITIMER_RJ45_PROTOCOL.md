@@ -127,6 +127,10 @@ The clincher: on 2026-11-19 the two baselines were captured 2.5 minutes apart wi
 
 Read with the table above, the display announces itself as a **slave** (byte 3 bit 0 clear) while the Limitimer is the **master** (bit set) - which is exactly what DSAN's DIP 1, "one timer must be master", describes. Its byte 3 also reads stop-at-zero and low volume where the timer read continue and high, so it is a separate set of settings, not a copy.
 
+**Proved on 2026-11-20 with the display alone** - the Limitimer unplugged entirely. The display still transmits: 214 CRC-valid status frames in 21 s, one every 100 ms, the ticker stepping by one, no heartbeat, and the config bytes `1E 0E`, byte for byte the same as when the timer was attached. So those bytes are the display's own, not anything passed through from the timer.
+
+That capture also shows what a display does with no timer feeding it: all four programs frozen at the same value (15:31 here), nothing running, for the whole capture. The frames stay well-formed and the CRC stays valid, so **an app listening downstream of a display cannot tell a dead timer from a live one by the data alone** - it just sees a clock that never moves. Only the heartbeat distinguishes the real thing.
+
 So the config bytes are the **Limitimer's** only on a direct connection. The heartbeat is the tell: it is only ever present on a direct feed, which is what `timer.follow_dip` keys on before following anything.
 
 ## Confirmed by the capture
