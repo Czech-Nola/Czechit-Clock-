@@ -4,6 +4,21 @@ A Windows (and macOS) program that reads a **DSAN Limitimer** speaker timer and 
 
 Czechit Clock is an independent project by Czechit Productions LLC. It is not made, endorsed or supported by DSAN Corp. "Limitimer" and "PerfectCue" are DSAN's names for their products.
 
+[![Latest release](https://img.shields.io/github/v/release/Czech-Nola/Czechit-Clock-?label=latest%20release&color=0f8a46)](https://github.com/Czech-Nola/Czechit-Clock-/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Czech-Nola/Czechit-Clock-/total?color=3d8bff)](https://github.com/Czech-Nola/Czechit-Clock-/releases)
+
+## Download
+
+Ready-to-run builds, no Python needed. These links always point at the newest release:
+
+| | |
+|---|---|
+| **Windows** | [Czechit_Clock_windows.zip](https://github.com/Czech-Nola/Czechit-Clock-/releases/latest/download/Czechit_Clock_windows.zip) |
+| **Mac, Apple Silicon** (M1 - M4) | [Czechit_Clock_mac_apple-silicon.zip](https://github.com/Czech-Nola/Czechit-Clock-/releases/latest/download/Czechit_Clock_mac_apple-silicon.zip) |
+| **Mac, Intel** | [Czechit_Clock_mac_intel.zip](https://github.com/Czech-Nola/Czechit-Clock-/releases/latest/download/Czechit_Clock_mac_intel.zip) |
+
+Unzip anywhere and run `CzechitClock.exe` (Windows) or `Czechit Clock.app` (Mac). Settings live in `config.json` next to the program, and the [release notes](https://github.com/Czech-Nola/Czechit-Clock-/releases/latest) say what changed. To build it yourself instead, see section 2.
+
 ![](shot.png)
 
 ## 1. Hardware
