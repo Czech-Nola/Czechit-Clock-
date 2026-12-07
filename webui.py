@@ -81,6 +81,24 @@ WEB_UI = r"""<!doctype html>
   .seg button{flex:1;border-radius:0;background:transparent;color:var(--mute);padding:9px 6px;font-weight:600}
   .seg button.sel{background:#2f3642;color:#fff}
   .hint{font-size:12px;color:var(--mute);margin-top:8px}
+  /* Limitimer control */
+  .ltpad{display:grid;gap:8px;margin-top:12px}
+  .ltpad.off{opacity:.35;pointer-events:none}
+  .lt4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .lt2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .ltpad button{padding:12px 6px}
+  .ltpad button.sel{background:var(--accent)}
+  .ltpad button.on{box-shadow:0 0 0 2px var(--yellow) inset}
+  #ltStart{font-size:19px;padding:16px}
+  .ltset{display:grid;grid-template-columns:1fr auto;gap:8px}
+  .cuepad{display:grid;grid-template-columns:1fr .8fr 1fr;gap:8px;margin-top:4px}
+  .cuepad.off{opacity:.35;pointer-events:none}
+  .cuepad button{padding:22px 6px;font-size:18px;letter-spacing:.04em}
+  .cuepad .back{background:#a3262b} .cuepad .next{background:#0f8a46}
+  .cuepad .blank.on{background:var(--yellow);color:#000}
+  .cuepad button.flash{box-shadow:0 0 0 3px #fff inset}
+  .ltset input{font-size:19px;font-variant-numeric:tabular-nums}
+  .ltok{color:var(--green)} .ltbad{color:var(--red)}
   .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);
     padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.2s;pointer-events:none;max-width:90vw;text-align:center}
   .toast.show{opacity:1}
@@ -127,6 +145,47 @@ WEB_UI = r"""<!doctype html>
       <button class="danger" id="msgClear">Clear</button>
     </div>
     <div class="hint" id="msgNow"></div>
+  </section>
+
+  <!-- Limitimer control: the PC as a Secondary (sends presses) or as the Primary (is the timer) -->
+  <section class="card">
+    <h2>Limitimer control</h2>
+    <div class="seg" id="ltRole"></div>
+    <div class="hint" id="ltRoleHint"></div>
+    <div class="ltpad off" id="ltPad">
+      <div class="lt4">
+        <button data-b="program1">P1</button><button data-b="program2">P2</button>
+        <button data-b="program3">P3</button><button data-b="program4">P4</button>
+      </div>
+      <button class="good" id="ltStart" data-b="start_stop">Start / Stop</button>
+      <div class="ltset">
+        <input type="text" id="ltTime" inputmode="decimal" autocomplete="off"
+               placeholder="Total time: 5 · 5:30 · 1:05:00" aria-label="Total time">
+        <button id="ltSetTime">Set</button>
+      </div>
+      <div class="lt2">
+        <button data-b="sumup_down">Sum-up −1:00</button><button data-b="sumup_up">Sum-up +1:00</button>
+      </div>
+      <div class="lt4">
+        <button data-b="repeat">Repeat</button><button data-b="set_seconds">Set sec</button>
+        <button data-b="blink">Blink</button><button data-b="beep">Beep</button>
+      </div>
+      <button class="danger" data-b="clear">Clear</button>
+    </div>
+    <div class="hint" id="ltLast"></div>
+  </section>
+
+  <!-- PerfectCue control: the clock sends the cue light's own bytes on its RJ45 port -->
+  <section class="card">
+    <h2>PerfectCue control</h2>
+    <div class="cuepad off" id="cuePad">
+      <button class="back" data-c="back">◀ BACK</button>
+      <button class="blank" data-c="blank" id="cueBlank">BLANK</button>
+      <button class="next" data-c="next">NEXT ▶</button>
+    </div>
+    <div class="hint" id="cueHint">Presses the cue light's buttons from here: it lights them and, if a computer is on
+      its USB, sends that computer the arrow key. Keys on this page: ← BACK · → NEXT · B BLANK.</div>
+    <div class="hint" id="cueLast"></div>
   </section>
 
   <!-- display -->
@@ -616,6 +675,8 @@ function render(s){
   skew = s.now - Date.now()/1000;
   const t=s.timer, st=s.settings;
   renderPreview(s.view);
+  renderControl(t);
+  renderCue(s);
   // text toggles
   const ti=$("#txtItems");
   if (!ti.childElementCount) st.text_items.forEach(([k,label])=>{ const d=document.createElement("div"); d.className="tg"; d.dataset.tk=k;
@@ -663,6 +724,80 @@ function render(s){
   const pr=$("#presets");
   if (!pr.childElementCount) s.presets.forEach(p=>{ const b=document.createElement("button"); b.className="chip"; b.textContent=p;
     b.onclick=()=>{ $("#msgText").value=p; }; pr.appendChild(b); });
+}
+
+// ---------------------------------------------------------------- Limitimer control
+const LT_HINT = {
+  listen: "The clock only reads the Limitimer. Pick Secondary or Primary to control it from here.",
+  secondary: "Presses go to the Primary PRO on the line, like a second Limitimer set to Secondary (DIP 1 OFF). "
+           + "Each press is checked in the next status frames and sent again only if it didn't take.",
+  primary: "This PC is the timer: it sends the frames that the displays and any Secondary PRO follow. "
+         + "No PRO on the line may be set as Primary (DIP 1 ON)."
+};
+document.querySelectorAll("#ltPad button").forEach(b => b.onclick = () => {
+  if (b.dataset.b === "clear" && !confirm("Clear the selected program? Total, sum-up and elapsed go to 0:00.")) return;
+  cmd({cmd:"timer_button", button:b.dataset.b});
+});
+$("#ltSetTime").onclick = () => {
+  const v = $("#ltTime").value.trim(); if (!v) { $("#ltTime").focus(); return; }
+  cmd({cmd:"timer_set", value:v});
+  $("#ltTime").select();
+};
+$("#ltTime").addEventListener("keydown", e => { if (e.key === "Enter") $("#ltSetTime").click(); });
+// ---- PerfectCue control
+function cuePress(name){
+  if ($("#cuePad").classList.contains("off")) return;
+  cmd({cmd:"cue_button", button:name});
+  const b = document.querySelector(`#cuePad [data-c="${name}"]`);
+  if (b){ b.classList.add("flash"); setTimeout(()=>b.classList.remove("flash"), 250); }
+}
+document.querySelectorAll("#cuePad button").forEach(b => b.onclick = () => cuePress(b.dataset.c));
+document.addEventListener("keydown", e => {
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (/INPUT|TEXTAREA|SELECT/.test(tag) || e.ctrlKey || e.altKey || e.metaKey) return;
+  const k = {ArrowRight:"next", ArrowLeft:"back", b:"blank", B:"blank"}[e.key];
+  if (k){ e.preventDefault(); cuePress(k); }
+});
+function renderCue(s){
+  const q = s.cue || {}, on = !!s.settings.perfectcue && !!q.can_send;
+  $("#cuePad").classList.toggle("off", !on);
+  $("#cueBlank").classList.toggle("on", !!q.blank);
+  $("#cueBlank").textContent = q.blank ? "BLANK ●" : "BLANK";
+  let line = "";
+  if (!s.settings.perfectcue) line = "PerfectCue is off: turn it on under Display.";
+  else if (!q.can_send) line = "Sending needs the PerfectCue's RJ45 on a serial port at 19200 (now: " + (q.port_status || "off") + ").";
+  else if (q.last && q.last_age != null && q.last_age < 30) line = "Last: " + q.last.replace(/^cue /, "");
+  const el = $("#cueLast"); el.textContent = line;
+  el.className = "hint " + (q.last_ok === false && q.last_age < 30 ? "ltbad" : "");
+}
+function renderControl(t){
+  const c = t.control; if (!c) return;
+  const seg = $("#ltRole");
+  if (!seg.childElementCount) c.roles.forEach(([v,label]) => {
+    const b = document.createElement("button"); b.dataset.v = v; b.textContent = label.split(" (")[0];
+    b.title = label;
+    b.onclick = () => {
+      if (v === c.role && v === S.timer.control.role) return;
+      if (v === "primary" && !confirm("Make this PC the Primary?\n\nIt will SEND on the Limitimer line. Any PRO-2000 on the same line must be set as Secondary (DIP 1 OFF), or the two will talk over each other."))
+        return;
+      cmd({cmd:"set", key:"timer_role", value:v});
+    };
+    seg.appendChild(b);
+  });
+  [...seg.children].forEach(b => b.classList.toggle("sel", b.dataset.v === c.role));
+  $("#ltRoleHint").textContent = LT_HINT[c.role] || "";
+  $("#ltPad").classList.toggle("off", c.role === "listen");
+  document.querySelectorAll("#ltPad .lt4:first-child button").forEach((b,i) => b.classList.toggle("sel", t.program === i+1));
+  const st = $("#ltStart");
+  st.textContent = t.running ? "Stop" : "Start";
+  st.className = t.running ? "danger" : "good";
+  let line = "";
+  if (c.foreign) line = "⚠ Status frames that aren't this PC's are on the line: another PRO is set as Primary.";
+  else if (c.last && c.age != null && c.age < 30) line = (c.last.startsWith("Set time") ? "" : "Last press: ") + c.last;
+  if (c.secondary_seen != null && c.secondary_seen < 600)
+    line += (line ? "   ·   " : "") + "Secondary PRO heard " + Math.round(c.secondary_seen) + " s ago";
+  const el = $("#ltLast"); el.textContent = line;
+  el.className = "hint " + (c.foreign || c.ok === false ? "ltbad" : (c.ok ? "ltok" : ""));
 }
 
 $("#cueScale").addEventListener("input", e=>{ $("#cueScaleVal").textContent=e.target.value+" %";

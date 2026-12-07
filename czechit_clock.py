@@ -96,8 +96,10 @@ def bundled_default_config():
 DEFAULT_CONFIG = {
     # follow_dip: take the count direction and stop/continue-at-zero from the Limitimer's
     # own DIP switches (RJ45 direct only).  Off by default: the bit layout is unconfirmed.
+    # role: listen = only read the Limitimer; secondary = also send button presses to the
+    # Primary PRO on the line; primary = this PC is the timer (no PRO Primary on the line).
     "timer": {"enabled": True, "port": "COM3", "baud": 19200, "protocol": "auto",
-              "follow_dip": False},
+              "follow_dip": False, "role": "listen", "primary_dips": "20 3F"},
     # PerfectCue RJ45 direct = 19200 (one byte per press); TP-2000X-PC adapter = 9600 ASCII
     "cue": {"enabled": True, "port": "COM4", "baud": 19200, "protocol": "auto", "blank_mode": "auto"},
     # Master switch: false = timer only (no cue panel, cue keys and cue port ignored)
@@ -198,6 +200,28 @@ def fmt_time(secs, sign=""):
     return f"{sign}{h}:{m:02d}:{s:02d}" if h else f"{sign}{m:02d}:{s:02d}"
 
 
+def parse_set_time(text):
+    """A typed set time -> seconds, or (None, why).  "5" = 5:00, "5:30" = m:ss, "1:05:00" = h:mm:ss."""
+    t = str(text or "").strip().replace(".", ":")
+    if not t:
+        return None, "type a time, e.g. 5 or 5:30 or 1:05:00"
+    parts = t.split(":")
+    if len(parts) > 3 or not all(x.isdigit() for x in parts):
+        return None, f"'{t}' is not a time: use m, m:ss or h:mm:ss"
+    nums = [int(x) for x in parts]
+    if len(parts) == 1:
+        secs = nums[0] * 60
+    else:
+        if any(n > 59 for n in nums[1:]):
+            return None, f"'{t}': minutes and seconds after a colon go up to 59"
+        secs = 0
+        for n in nums:
+            secs = secs * 60 + n
+    if secs > LT_MAX_SECONDS:
+        return None, f"{fmt_time(secs)} is too long: the Limitimer goes up to {fmt_time(LT_MAX_SECONDS)}"
+    return secs, ""
+
+
 def deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in over.items():
@@ -262,6 +286,72 @@ def crc16_modbus(data: bytes) -> int:
     return crc
 
 
+# Sending on the Limitimer bus (protocol notes of 2026-12-02 and 2026-12-05).
+LT_POLL = bytes([0x81, 0x10, 0x83, 0x89, 0x6D, 0xFF])     # the Primary's 6-byte poll
+# A Secondary PRO (DIP 1 OFF) sends one 8-byte message per button press:
+#     81 30 PP KK 83 C1 C2 FF     PP = selected program 0-3, KK = button, C1 C2 = CRC
+# Every code below was seen acting on a Primary's status frame within 50-150 ms.
+LT_BUTTONS = {
+    "program4": 0x00, "program3": 0x01, "program2": 0x02, "program1": 0x03,
+    "sumup_down": 0x04, "sumup_up": 0x05, "total_down": 0x06, "total_up": 0x07,
+    "start_stop": 0x08, "repeat": 0x09, "blink": 0x0A, "beep": 0x0B,
+    "clear": 0x0E, "set_seconds": 0x0F,
+}
+LT_BUTTON_NAMES = {v: k for k, v in LT_BUTTONS.items()}
+LT_BUTTON_LABELS = {
+    "program1": "Program 1", "program2": "Program 2", "program3": "Program 3", "program4": "Program 4",
+    "sumup_down": "Sum-up -", "sumup_up": "Sum-up +", "total_down": "Total time -",
+    "total_up": "Total time +", "start_stop": "Start/Stop", "repeat": "Repeat", "blink": "Blink",
+    "beep": "Beep", "clear": "Clear", "set_seconds": "Set Seconds",
+}
+# What the PC does on the Limitimer bus.  listen = only reads (as before); secondary = sends
+# button presses to a real Primary PRO; primary = the PC is the timer (no PRO Primary on the line).
+LT_ROLES = ("listen", "secondary", "primary")
+LT_ROLE_LABELS = {"listen": "Listen only", "secondary": "Secondary (sends button presses)",
+                  "primary": "Primary (this PC is the timer)"}
+# Times go out as two 7-bit bytes after a 00: the byte in front was 00 in every recording,
+# so the PC never sets it and stays at or below 4:33:03.
+LT_MAX_SECONDS = 127 * 128 + 127
+
+
+def lt_role(cfg: dict) -> str:
+    role = str(cfg.get("timer", {}).get("role", "listen")).lower()
+    return role if role in LT_ROLES else "listen"
+
+
+def lt_seal(body) -> bytes:
+    """81 ... 83 -> 81 ... 83 CRChi CRClo FF"""
+    c = crc16_modbus(bytes(body))
+    return bytes(body) + bytes([c >> 8, c & 0xFF, 0xFF])
+
+
+def lt_button_message(program: int, code: int) -> bytes:
+    return lt_seal([0x81, 0x30, program & 0x03, code & 0x7F, 0x83])
+
+
+def lt_status_frame(program: int, blocks, dips=(0x20, 0x3F), tick: int = 0) -> bytes:
+    """A 55-byte status frame as a PRO-2000 Primary sends it.
+    blocks: four dicts (programs 1-4) with flags, setsec, total, sumup, elapsed (seconds)."""
+    def w(v):
+        v = max(0, min(int(v), LT_MAX_SECONDS))
+        return [0x00, v >> 7 & 0x7F, v & 0x7F]
+    f = [0x81, 0x00, dips[0] & 0x7F, dips[1] & 0x7F, tick % 10, program & 0x03]
+    for b in blocks:
+        f += [b.get("flags", 0) & 0x7F, b.get("setsec", 0) & 0x7F]
+        f += w(b.get("total", 0)) + w(b.get("sumup", 0)) + w(b.get("elapsed", 0))
+    f += [0x00, 0x83]
+    return lt_seal(f)
+
+
+def parse_dips(val, default=(0x20, 0x3F)):
+    """'20 3F' -> (0x20, 0x3F) for the Primary's frame bytes 2-3."""
+    try:
+        hi, lo = (int(x, 16) for x in str(val).split())
+        return hi & 0x7F, lo & 0x7F
+    except (ValueError, TypeError):
+        return default
+
+
 class Limitimer485:
     """Decoder for the Limitimer RJ45 signal-light bus (19200 8N1, half-duplex RS-485).
 
@@ -276,6 +366,8 @@ class Limitimer485:
             -2    status: bit0 = running, bit1 = blink on, bit2 = beep on  (bytes 6, 17, 28, 39)
             +0..2 total s   +3..5 sum-up s   +6..8 elapsed s (keeps counting past total)
     A 6-byte frame 81 10 83 xx xx FF is a poll/heartbeat and carries no data.
+    An 8-byte frame 81 30 PP KK 83 xx xx FF is a button press from a Secondary PRO: those are
+    collected in .buttons (callers that care drain it), not returned by feed().
     """
 
     BLOCKS = (8, 19, 30, 41)
@@ -286,11 +378,15 @@ class Limitimer485:
         self.good = 0
         self.bad = 0
         self.beats = 0                   # 6-byte polls: only seen straight from the Limitimer
+        self.buttons = deque(maxlen=32)  # Secondary presses: {"program", "code", "bytes"}
+        self.poll_end = False            # the last thing fed was a whole poll, nothing after it
 
     def feed(self, data: bytes):
         """Return decoded status dicts for every complete, CRC-valid frame."""
         self.buf += data
         out = []
+        if data:
+            self.poll_end = False
         while True:
             start = self.buf.find(0x81)
             if start < 0:
@@ -317,10 +413,15 @@ class Limitimer485:
             self.good += 1
             if len(frame) == 6 and frame[1] == 0x10:
                 self.beats += 1
+                self.poll_end = not self.buf     # the gap a Secondary may talk in
+                continue
+            if len(frame) == 8 and frame[1] == 0x30:
+                self.buttons.append({"program": frame[2] & 0x03, "code": frame[3], "bytes": frame})
                 continue
             st = self.decode(frame)
             if st:
                 st["beats"] = self.beats
+                st["bytes"] = frame
                 out.append(st)
         return out
 
@@ -345,11 +446,12 @@ class Limitimer485:
         table, where two switches ON is 0 = none.  That is also the only bit of the high
         byte ever seen to move.
 
-        DIP 1, 2, 3 and 9 have never been moved; their bits agree with DSAN's label and
-        with the switch positions in the photo, which is corroboration, not proof.
+        2026-12-02: all twelve were moved one at a time.  DIP 2, 3 and 9 are confirmed on the
+        bits below.  DIP 1 is NOT in these bytes: bit 0 is 1 in every recording whatever DIP 1
+        says.  DIP 1 OFF (Secondary) makes the PRO stop sending altogether, so a unit that
+        sends polls and status frames is the Primary (DIP 1 ON); see the "role" readout.
         """
-        return {"master": bool(lo & 0x01),               # DIP 1: master, else slave
-                "session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
+        return {"session_minutes": bool(lo & 0x02),      # DIP 2: P4 as MM:SS, else HH:MM
                 "program_minutes": bool(lo & 0x04),      # DIP 3: P1-3 as MM:SS, else HH:MM
                 "count_down": bool(lo & 0x08),           # DIP 4: count down, else count up
                 "continue_after_zero": bool(lo & 0x10),  # DIP 5
@@ -369,7 +471,8 @@ class Limitimer485:
         # each time is three 7-bit bytes: anything over 4:33:03 needs the high one
         w = lambda i: f[i] * 16384 + f[i + 1] * 128 + f[i + 2]  # noqa: E731
         progs = [{"total": w(b), "sumup": w(b + 3), "elapsed": w(b + 6),
-                  "running": bool(f[b - 2] & 1)} for b in cls.BLOCKS]
+                  "running": bool(f[b - 2] & 1), "flags": f[b - 2], "setsec": f[b - 1]}
+                 for b in cls.BLOCKS]
         sel = f[5] if f[5] < 4 else 0
         flags = f[cls.BLOCKS[sel] - 2]
         return {"program": sel, "running": bool(flags & 1), "programs": progs,
@@ -429,6 +532,10 @@ class ShowState:
         self.running = None        # RJ45-direct only: Limitimer start/stop state
         self.dip = None            # RJ45-direct only: the Limitimer's DIP switches
         self.dip_direct = False    # heartbeat seen = the Limitimer itself, not a repeater
+        # Limitimer control (timer.role = secondary / primary)
+        self.lt_ctl = {"text": "", "ok": None, "at": 0.0}   # result of the last button press
+        self.secondary_at = 0.0    # last button message heard from a Secondary PRO (DIP 1 OFF)
+        self.foreign_at = 0.0      # PC is Primary and someone else's status frames are on the line
         self.cue_enabled = True    # PerfectCue master switch
         self.checksum_errors = {"timer": 0, "cue": 0}
         self.unknown = {"timer": 0, "cue": 0}
@@ -521,6 +628,22 @@ class Dispatcher:
             st.dip = d.get("dip")
             st.dip_direct = bool(d.get("beats"))
         st.bump()
+
+    def limitimer_button(self, press: dict, note: str = ""):
+        """A Secondary PRO's button message heard on the bus (81 30 PP KK ...)."""
+        name = LT_BUTTON_LABELS.get(LT_BUTTON_NAMES.get(press["code"], ""), f"code {press['code']:02X}")
+        with self.state.lock:
+            self.state.secondary_at = time.time()
+            self.state.raw.append(f"{time.strftime('%H:%M:%S')} rs485 SECONDARY P{press['program'] + 1} "
+                                  f"{name}{note}")
+        self.state.bump()
+
+    def control_result(self, text: str, ok):
+        """What happened to a press the PC sent (Secondary) or applied (Primary)."""
+        with self.state.lock:
+            self.state.lt_ctl = {"text": text, "ok": ok, "at": time.time()}
+            self.state.raw.append(f"{time.strftime('%H:%M:%S')} ctl   {text}")
+        self.state.bump()
 
     # Limitimer ------------------------------------------------------------
     def _timer(self, body: str, now: float) -> bool:
@@ -647,16 +770,39 @@ class Dispatcher:
 # --------------------------------------------------------------------------- serial
 
 class SerialLink(threading.Thread):
-    """Reads one COM port forever, reconnecting on unplug/errors."""
+    """Reads one COM port forever, reconnecting on unplug/errors.
 
-    def __init__(self, role, port, baud, on_line, state: ShowState, protocol: str = "auto"):
+    On the Limitimer port with timer.role = "secondary" it also sends button presses to the
+    Primary PRO on the line, the way a Secondary PRO (DIP 1 OFF) does:
+      - one press at a time, sent straight after a poll (the Primary's next frame is then
+        still ~80 ms away) and only if nothing else has started on the line;
+      - the Primary acts on it in its 2nd status frame (~120-260 ms), so the next frames
+        are checked, and the press is sent again only if nothing changed - a blind resend
+        could undo a Start/Stop that did work.
+    """
+
+    SEND_TRIES = 3          # a press that collides is ignored by the Primary, so try again
+    VERIFY_FRAMES = 4       # status frames to wait for the press to show (~720 ms)
+
+    def __init__(self, role, port, baud, on_line, state: ShowState, protocol: str = "auto",
+                 lt_mode: str = "listen"):
         super().__init__(daemon=True, name=f"serial-{role}")
         self.role, self.port, self.baud = role, port, baud
         self.on_line, self.state = on_line, state
         self.protocol = protocol
         self.on_status = getattr(on_line, "limitimer_status", lambda d: None)
         self.on_cue = getattr(on_line, "cue_event", lambda *a: None)
+        self.on_button = getattr(on_line, "limitimer_button", lambda *a: None)
+        self.on_result = getattr(on_line, "control_result", lambda *a: None)
         self.stop_evt = threading.Event()
+        self.lt_mode = lt_mode if role == "timer" else "listen"
+        self.presses = queue.Queue()
+        self.cue_out = queue.Queue()  # PerfectCue bytes to send (cue port, RJ45 direct)
+        self.pending = None          # the press being sent / checked
+        self.set_job = None          # a typed set time being reached press by press
+        self.last_status = None      # newest status frame from the Primary
+        self.last_status_at = 0.0
+        self.sent = deque(maxlen=8)  # (time, bytes) of our own messages, to spot an echo
 
     def _status(self, text):
         with self.state.lock:
@@ -664,49 +810,13 @@ class SerialLink(threading.Thread):
         self.state.bump()
 
     def run(self):
-        splitter = re.compile(r"[\r\n>]")
         while not self.stop_evt.is_set():
             try:
                 with serial.Serial(self.port, self.baud, bytesize=8, parity="N",
                                    stopbits=1, timeout=0.2) as ser:
                     self._status(f"{self.port} open")
-                    logging.info("%s: opened %s @ %d", self.role, self.port, self.baud)
-                    buf = ""
-                    # "auto": RJ45-direct binary frames win as soon as one CRC-valid frame arrives,
-                    # otherwise the TP-2000X ASCII protocol is used.
-                    mode = self.protocol if self.protocol in ("ascii", "rs485") else "auto"
-                    decoder = Limitimer485() if self.role == "timer" and mode != "ascii" else None
-                    # PerfectCue: "auto" means RJ45-direct bytes at 19200, TP-2000X ASCII at 9600
-                    cue_dec = None
-                    if self.role == "cue" and (mode == "rs485" or (mode == "auto" and self.baud != 9600)):
-                        cue_dec = PerfectCue485()
-                        self._status(f"{self.port} open (RJ45 direct)")
-                    while not self.stop_evt.is_set():
-                        data = ser.read(ser.in_waiting or 1)
-                        if not data:
-                            continue
-                        if cue_dec is not None:
-                            for kind, state in cue_dec.feed(data):
-                                self.on_cue(kind, "rj45", state)
-                            continue
-                        if decoder is not None:
-                            frames = decoder.feed(data)
-                            if decoder.good and mode == "auto":
-                                mode = "rs485"
-                                self._status(f"{self.port} open (RJ45 direct)")
-                                logging.info("%s: RJ45-direct Limitimer frames detected", self.role)
-                            for fr in frames:
-                                self.on_status(fr)
-                            if mode == "rs485":
-                                continue
-                        buf += data.decode("ascii", "replace")
-                        parts = splitter.split(buf)
-                        buf = parts.pop()
-                        for p in parts:
-                            if p.strip():
-                                self.on_line(self.role, p)
-                        if len(buf) > 512:
-                            buf = ""
+                    logging.info("%s: opened %s @ %d (%s)", self.role, self.port, self.baud, self.lt_mode)
+                    self._session(ser)
             except Exception as e:  # noqa: BLE001 - keep retrying whatever happens
                 if self.stop_evt.is_set():
                     break
@@ -720,6 +830,487 @@ class SerialLink(threading.Thread):
                     self._status(f"{self.port}: {type(e).__name__}")
                 logging.warning("%s: %s (%s) - retrying", self.role, self.port, e)
                 self.stop_evt.wait(2.0)
+
+    def _session(self, ser):
+        splitter = re.compile(r"[\r\n>]")
+        buf = ""
+        # "auto": RJ45-direct binary frames win as soon as one CRC-valid frame arrives,
+        # otherwise the TP-2000X ASCII protocol is used.  Sending needs RJ45 direct.
+        mode = self.protocol if self.protocol in ("ascii", "rs485") else "auto"
+        if self.lt_mode == "secondary":
+            mode = "rs485"
+            self._status(f"{self.port} SECONDARY: waiting for the Primary")
+        decoder = Limitimer485() if self.role == "timer" and mode != "ascii" else None
+        # PerfectCue: "auto" means RJ45-direct bytes at 19200, TP-2000X ASCII at 9600
+        cue_dec = None
+        if self.role == "cue" and (mode == "rs485" or (mode == "auto" and self.baud != 9600)):
+            cue_dec = PerfectCue485()
+            self._status(f"{self.port} open (RJ45 direct)")
+        while not self.stop_evt.is_set():
+            if cue_dec is not None:
+                self._cue_send(ser)
+            data = ser.read(ser.in_waiting or 1)
+            if not data:
+                if self.lt_mode == "secondary":
+                    self._expire()
+                continue
+            if cue_dec is not None:
+                for kind, state in cue_dec.feed(data):
+                    self.on_cue(kind, "rj45", state)
+                continue
+            if decoder is not None:
+                frames = decoder.feed(data)
+                if decoder.good and mode == "auto":
+                    mode = "rs485"
+                    self._status(f"{self.port} open (RJ45 direct)")
+                    logging.info("%s: RJ45-direct Limitimer frames detected", self.role)
+                for fr in frames:
+                    self.on_status(fr)
+                    if self.lt_mode == "secondary":
+                        if not self.last_status:
+                            self._status(f"{self.port} SECONDARY: Primary found")
+                        self.last_status, self.last_status_at = fr, time.time()
+                        self._check(fr)
+                self._buttons(decoder)
+                if self.lt_mode == "secondary" and decoder.poll_end and not ser.in_waiting:
+                    self._send(ser)
+                if mode == "rs485":
+                    continue
+            buf += data.decode("ascii", "replace")
+            parts = splitter.split(buf)
+            buf = parts.pop()
+            for p in parts:
+                if p.strip():
+                    self.on_line(self.role, p)
+            if len(buf) > 512:
+                buf = ""
+
+    # ---- PerfectCue: sending a press (proved 2026-12-05 on a real PerfectCue)
+    # The cue light acts on the same byte it sends: 0F = NEXT, 1F = BACK (LED + arrow key out
+    # of its USB), 3F / 2F = BLANK on / off.  One unit ignored NEXT unless a computer was
+    # plugged into its USB (BACK and BLANK lit without one); another unit lit NEXT with no
+    # USB at all - so it differs between units (firmware or settings).
+    # It sends nothing back, so a press can't be checked.  The bus has no poll: send when
+    # the line has been quiet, i.e. no byte arrived in the last read.
+    CUE_SEND = {"next": (0x0F, "forward", None), "back": (0x1F, "back", None),
+                "blank_on": (0x3F, "blank", True), "blank_off": (0x2F, "blank", False)}
+
+    def cue_press(self, name: str):
+        """Queue a PerfectCue press.  Returns (accepted, message)."""
+        if self.role != "cue":
+            return False, "not the PerfectCue port"
+        if name == "blank":
+            name = "blank_off" if self.state.blank else "blank_on"
+        if name not in self.CUE_SEND:
+            return False, f"unknown cue button {name}"
+        if self.cue_out.qsize() >= 10:
+            return False, "too many cue presses waiting"
+        self.cue_out.put(name)
+        return True, f"cue {name} queued"
+
+    def _cue_send(self, ser):
+        while not self.cue_out.empty() and not ser.in_waiting:
+            name = self.cue_out.get_nowait()
+            code, kind, blank = self.CUE_SEND[name]
+            ser.write(bytes([code]))
+            ser.flush()
+            logging.info("cue: sent %02X (%s)", code, name)
+            self.on_cue(kind, "pc", blank)        # light the clock's own tile, as for a press
+            time.sleep(0.05)
+
+    # ---- button messages heard on the line
+    def _buttons(self, decoder):
+        while decoder.buttons:
+            b = decoder.buttons.popleft()
+            now = time.time()
+            if any(now - t < 0.5 and b["bytes"] == m for t, m in self.sent):
+                continue                                  # our own press, echoed by the adapter
+            self.on_button(b)
+            self._heard(b)
+
+    def _heard(self, press):
+        """A real Secondary's press (only the Primary link acts on it)."""
+
+    # ---- Secondary: sending a press
+    def press(self, name: str):
+        """Queue a button press.  Returns (accepted, message)."""
+        if self.lt_mode != "secondary":
+            return False, "Limitimer mode is Listen only"
+        if name not in LT_BUTTONS:
+            return False, f"unknown button {name}"
+        if time.time() - self.last_status_at > 2.0:
+            return False, "no Primary on the line: nothing to send to"
+        if not (self.last_status or {}).get("beats"):
+            return False, ("no poll on this line: it looks like a display's output. "
+                           "Connect to the Primary PRO's line to send presses")
+        if self.presses.qsize() >= 10:
+            return False, "too many presses waiting"
+        if self.set_job is not None:
+            self.set_job = None
+            self.on_result("Set time: stopped by a button press", False)
+        self.presses.put(name)
+        return True, f"{LT_BUTTON_LABELS[name]} queued"
+
+    def set_time(self, secs: int):
+        """Bring the selected program's set time to `secs` with Total +/- presses: 1:00 steps
+        until within 0:30, then Set Seconds and 0:01 steps.  Every step is chosen from the
+        Primary's newest frame, so a lost press is simply made up by the next one."""
+        if self.lt_mode != "secondary":
+            return False, "Limitimer mode is Listen only"
+        if time.time() - self.last_status_at > 2.0 or not self.last_status:
+            return False, "no Primary on the line: nothing to send to"
+        if not self.last_status.get("beats"):
+            return False, ("no poll on this line: it looks like a display's output. "
+                           "Connect to the Primary PRO's line to send presses")
+        b = self.last_status
+        if b["running"] and not b["dip"]["permit_changes"]:
+            return False, "the timer is running and its DIP 9 (changes while running) is OFF"
+        cur = b["programs"][b["program"]]["total"]
+        # presses needed: the 1:00 steps, then up to 59 of 0:01 (plus Set Seconds again
+        # if its countdown runs out); each takes ~0.4 s, so allow well over that
+        est = abs(secs - cur) // 60 + 62
+        self.set_job = {"target": secs, "program": b["program"], "presses": 0,
+                        "limit": est * 2, "until": time.time() + 10 + est * 0.8}
+        msg = f"Set time: P{b['program'] + 1} {fmt_time(cur)} -> {fmt_time(secs)}"
+        self.on_result(msg, None)
+        return True, msg
+
+    def _job_step(self, b):
+        """The next press for the set-time job, or None to wait a frame (or when it ended)."""
+        j = self.set_job
+        k = j["program"]
+        p = b["programs"][k]
+        cur, goal = p["total"], j["target"]
+        diff = goal - cur
+        stop = None
+        if b["program"] != k:
+            stop = "the program was changed"
+        elif b["running"] and not b["dip"]["permit_changes"]:
+            stop = "the timer started and DIP 9 (changes while running) is OFF"
+        elif diff != 0 and (j["presses"] >= j["limit"] or time.time() > j["until"]):
+            stop = f"gave up at {fmt_time(cur)}"
+        if stop or diff == 0:
+            self.set_job = None
+            if stop:
+                self.on_result(f"Set time {fmt_time(goal)}: stopped, {stop}", False)
+            else:
+                self.on_result(f"Set time: P{k + 1} = {fmt_time(goal)}"
+                               f" ({j['presses']} presses)", True)
+            return None
+        minute = "total_up" if diff > 30 else ("total_down" if diff < -30 and cur >= 60 else None)
+        if not p["flags"] & 0x08:                      # normal mode: Total +/- is 1:00
+            return minute or "set_seconds"
+        # set-seconds mode: Total +/- is 0:01, until its 5..0 countdown runs out.  Don't
+        # press on its last second (the press could land as a 1:00 step), and leave the
+        # 1:00 steps for when the mode is over
+        if p["setsec"] < 2 or minute:
+            return None
+        return "total_up" if diff > 0 else "total_down"
+
+    @staticmethod
+    def _expected(name, b):
+        """Would the press visibly change frame b?  False = nothing to check (already so)."""
+        p = b["programs"][b["program"]]
+        if name.startswith("program"):
+            return b["program"] != int(name[-1]) - 1
+        return {"total_down": p["total"] > 0, "sumup_down": p["sumup"] > 0,
+                "total_up": p["total"] < LT_MAX_SECONDS - 60 or bool(p["flags"] & 0x08),
+                "sumup_up": p["sumup"] < LT_MAX_SECONDS - 60,
+                "repeat": p["running"] or p["elapsed"] > 0,
+                "clear": p["total"] > 0}.get(name, True)
+
+    @staticmethod
+    def _took(name, b, a):
+        """Did the press show up?  b = frame before sending, a = a frame after."""
+        if name.startswith("program"):
+            return a["program"] == int(name[-1]) - 1
+        k = b["program"]
+        pb, pa = b["programs"][k], a["programs"][k]
+        return {"start_stop": pa["running"] != pb["running"],
+                "total_up": pa["total"] > pb["total"], "total_down": pa["total"] < pb["total"],
+                "sumup_up": pa["sumup"] > pb["sumup"], "sumup_down": pa["sumup"] < pb["sumup"],
+                "repeat": pa["elapsed"] == 0 and not pa["running"],
+                "clear": pa["total"] == 0,
+                "blink": bool((pa["flags"] ^ pb["flags"]) & 0x02),
+                "beep": bool((pa["flags"] ^ pb["flags"]) & 0x04),
+                "set_seconds": bool(pa["flags"] & 0x08)}.get(name, False)
+
+    def _send(self, ser):
+        p = self.pending
+        if p is None:
+            if self.last_status is None:
+                return
+            job = False
+            try:
+                name = self.presses.get_nowait()
+            except queue.Empty:
+                if self.set_job is None:
+                    return
+                name = self._job_step(self.last_status)
+                if name is None:
+                    return
+                job = True
+                self.set_job["presses"] += 1
+            p = self.pending = {"name": name, "tries": 0, "sent_at": None, "frames": 0, "job": job,
+                                "check": self._expected(name, self.last_status)}
+        if p["sent_at"] is not None or self.last_status is None:
+            return                                    # waiting to see whether it took
+        b = self.last_status
+        msg = lt_button_message(b["program"], LT_BUTTONS[p["name"]])
+        ser.write(msg)
+        ser.flush()
+        now = time.time()
+        self.sent.append((now, msg))
+        p.update(sent_at=now, frames=0, before=b)
+        p["tries"] += 1
+        logging.info("secondary: sent %s (try %d) %s", p["name"], p["tries"], msg.hex(" "))
+
+    def _check(self, fr):
+        p = self.pending
+        if p is None or p["sent_at"] is None:
+            return
+        p["frames"] += 1
+        label = LT_BUTTON_LABELS[p["name"]]
+        if p["check"] and self._took(p["name"], p["before"], fr):
+            self.pending = None
+            if p.get("job") and self.set_job is not None:
+                self.on_result(f"Set time {fmt_time(self.set_job['target'])}: now "
+                               f"{fmt_time(fr['programs'][self.set_job['program']]['total'])}", None)
+            elif not p.get("job"):
+                self.on_result(f"{label}: taken" + (f" (try {p['tries']})" if p["tries"] > 1 else ""), True)
+        elif p["frames"] >= self.VERIFY_FRAMES:
+            if not p["check"]:
+                self.pending = None
+                self.on_result(f"{label}: sent (nothing to change)", True)
+            elif p.get("job"):
+                self.pending = None                   # the job's next step is worked out afresh
+            elif p["tries"] < self.SEND_TRIES:
+                p["sent_at"] = None                   # lost in a collision: send it again
+            else:
+                self.pending = None
+                self.on_result(f"{label}: NOT taken after {p['tries']} tries", False)
+
+    def _expire(self):
+        """The Primary went quiet: don't keep a press hanging forever."""
+        if self.last_status_at and time.time() - self.last_status_at > 2.0:
+            if self.pending is not None:
+                self.on_result(f"{LT_BUTTON_LABELS[self.pending['name']]}: Primary went quiet", False)
+                self.pending = None
+            while not self.presses.empty():
+                self.presses.get_nowait()
+            if self.set_job is not None:
+                self.set_job = None
+                self.on_result("Set time: Primary went quiet", False)
+            if self.last_status is not None:
+                self.last_status = None
+                self._status(f"{self.port} SECONDARY: waiting for the Primary")
+
+
+class LimitimerEngine:
+    """The PC as the Primary: counts the four programs and builds what a PRO-2000 sends.
+
+    Button behaviour, from the 2026-12-02/05 recordings:
+      Start/Stop  toggles running; elapsed holds while stopped and keeps counting past 0:00
+      Total +/-   set time +/- 1:00 (+/- 0:01 in set-seconds mode)
+      Sum-up +/-  +/- 1:00
+      Set Seconds set-seconds mode with a 5..0 countdown; it switches itself off at 0
+      Repeat      stop, elapsed -> 0, set time back to the last one set (survives Clear)
+      Clear       stop; set time, sum-up and elapsed -> 0
+      Blink/Beep  status bits 02 / 04
+      Program 1-4 selects the program the frame (and every display) shows
+    """
+
+    SET_SECONDS = 5
+
+    def __init__(self, tcfg: dict):
+        self.tcfg = tcfg
+        self.lock = threading.Lock()
+        saved = tcfg.get("primary_programs") or []
+        self.progs = []
+        for i in range(4):
+            s = saved[i] if i < len(saved) and isinstance(saved[i], dict) else {}
+            total = self._clamp(s.get("total", 0))
+            self.progs.append({"total": total, "stored": total, "sumup": self._clamp(s.get("sumup", 0)),
+                               "base": 0.0, "since": None, "blink": bool(s.get("blink")),
+                               "beep": bool(s.get("beep")), "setsec_until": 0.0})
+        self.sel = int(tcfg.get("primary_program", 0) or 0) % 4
+        self.dips = parse_dips(tcfg.get("primary_dips", "20 3F"))
+        self.on_change = lambda: None     # the programs changed: PortManager saves them
+
+    @staticmethod
+    def _clamp(v):
+        try:
+            return max(0, min(int(v), LT_MAX_SECONDS))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _elapsed(p, now):
+        e = p["base"] + (now - p["since"] if p["since"] is not None else 0.0)
+        return min(int(e), LT_MAX_SECONDS)
+
+    def _stop(self, p, now):
+        if p["since"] is not None:
+            p["base"] += now - p["since"]
+            p["since"] = None
+
+    def press(self, code: int) -> str:
+        """Apply one button.  Returns what it did, for the log and the web page."""
+        name = LT_BUTTON_NAMES.get(code)
+        if name is None:
+            return f"code {code:02X} ignored"
+        now = time.monotonic()
+        with self.lock:
+            if name.startswith("program"):
+                self.sel = int(name[-1]) - 1
+                self.tcfg["primary_program"] = self.sel
+                self.on_change()
+                return f"{LT_BUTTON_LABELS[name]} selected"
+            p = self.progs[self.sel]
+            running = p["since"] is not None
+            setsec = now < p["setsec_until"]
+            locked = running and not (self.dips[0] & 0x20)          # DIP 9 OFF: no changes while running
+            if name in ("total_up", "total_down", "sumup_up", "sumup_down") and locked:
+                return f"{LT_BUTTON_LABELS[name]} ignored: running and DIP 9 (changes) is off"
+            if name == "start_stop":
+                if running:
+                    self._stop(p, now)
+                else:
+                    p["since"] = now
+            elif name in ("total_up", "total_down"):
+                step = 1 if setsec else 60
+                p["total"] = self._clamp(p["total"] + (step if name == "total_up" else -step))
+                p["stored"] = p["total"]
+                if setsec:
+                    p["setsec_until"] = now + self.SET_SECONDS
+            elif name in ("sumup_up", "sumup_down"):
+                p["sumup"] = self._clamp(p["sumup"] + (60 if name == "sumup_up" else -60))
+            elif name == "set_seconds":
+                p["setsec_until"] = now + self.SET_SECONDS
+            elif name == "repeat":
+                self._stop(p, now)
+                p["base"], p["total"] = 0.0, p["stored"]
+            elif name == "clear":
+                self._stop(p, now)
+                p["base"], p["total"], p["sumup"] = 0.0, 0, 0
+            elif name in ("blink", "beep"):
+                p[name] = not p[name]
+            self._remember()
+            return (f"{LT_BUTTON_LABELS[name]}: P{self.sel + 1} total {fmt_time(p['total'])}, "
+                    f"sum-up {fmt_time(p['sumup'])}, {'running' if p['since'] is not None else 'stopped'}")
+
+    def set_total(self, secs: int) -> tuple:
+        """A typed set time for the selected program.  Like Total +/-, it becomes the time
+        Repeat goes back to."""
+        now = time.monotonic()
+        with self.lock:
+            p = self.progs[self.sel]
+            if p["since"] is not None and not (self.dips[0] & 0x20):
+                return False, "Set time ignored: running and DIP 9 (changes) is off"
+            p["total"] = p["stored"] = self._clamp(secs)
+            p["setsec_until"] = 0.0
+            self._remember()
+            return True, (f"Set time: P{self.sel + 1} = {fmt_time(p['total'])}, "
+                          f"{'running' if p['since'] is not None else 'stopped'}")
+
+    def _remember(self):
+        """Keep the set times in cfg, so "Save all settings" carries them to the next start."""
+        self.tcfg["primary_programs"] = [{"total": p["stored"], "sumup": p["sumup"],
+                                          "blink": p["blink"], "beep": p["beep"]} for p in self.progs]
+        self.on_change()
+
+    def snapshot(self):
+        with self.lock:
+            return copy.deepcopy({k: self.tcfg[k] for k in ("primary_programs", "primary_program")
+                                  if k in self.tcfg})
+
+    def frame(self) -> bytes:
+        now = time.monotonic()
+        blocks = []
+        with self.lock:
+            for p in self.progs:
+                left = p["setsec_until"] - now
+                flags = ((1 if p["since"] is not None else 0) | (2 if p["blink"] else 0)
+                         | (4 if p["beep"] else 0) | (8 if left > 0 else 0))
+                blocks.append({"flags": flags, "setsec": max(0, math.ceil(left)) if left > 0 else 0,
+                               "total": p["total"], "sumup": p["sumup"],
+                               "elapsed": self._elapsed(p, now)})
+            return lt_status_frame(self.sel, blocks, self.dips, int(time.time() * 10) % 10)
+
+
+class LimitimerPrimaryLink(SerialLink):
+    """timer.role = "primary": the PC takes the Primary PRO's place on the bus.
+
+    Sends the poll and a status frame alternately, ~90 ms apart (one cycle ~180 ms, as a PRO
+    does), listens in the gaps for a Secondary PRO's button messages and obeys them, and
+    feeds its own frames to the clock.  Displays fall back to their own time-of-day clock
+    after 4 s without a frame, so the loop never pauses that long.
+
+    There must be no other Primary on the line: a PRO with DIP 1 ON would talk over us.  If
+    status frames that aren't ours turn up, the port status says so.
+    """
+
+    GAP = 0.09
+
+    def __init__(self, port, on_line, state: ShowState, engine: LimitimerEngine):
+        super().__init__("timer", port, 19200, on_line, state, protocol="rs485", lt_mode="primary")
+        self.engine = engine
+
+    def press(self, name: str):
+        if name not in LT_BUTTONS:
+            return False, f"unknown button {name}"
+        what = self.engine.press(LT_BUTTONS[name])
+        self.on_result(what, True)
+        return True, what
+
+    def set_time(self, secs: int):
+        ok, what = self.engine.set_total(secs)
+        self.on_result(what, ok)
+        return ok, what
+
+    def _heard(self, press):
+        what = self.engine.press(press["code"])
+        logging.info("primary: Secondary pressed %s", what)
+
+    def _session(self, ser):
+        ser.timeout = 0.005
+        self._status(f"{self.port} PRIMARY: sending")
+        dec = Limitimer485()
+        mine = deque(maxlen=6)
+        warned = False
+        nxt = time.monotonic()
+        send_poll = True
+        while not self.stop_evt.is_set():
+            out = LT_POLL if send_poll else self.engine.frame()
+            ser.write(out)
+            ser.flush()
+            if not send_poll:
+                mine.append(out)
+                d = Limitimer485.decode(out)
+                d["beats"], d["bytes"] = 1, out
+                self.on_status(d)
+            send_poll = not send_poll
+            nxt += self.GAP
+            if nxt < time.monotonic() - 1.0:           # fell far behind (PC was busy): catch up
+                nxt = time.monotonic() + self.GAP
+            while not self.stop_evt.is_set() and time.monotonic() < nxt:
+                data = ser.read(ser.in_waiting or 1)
+                if not data:
+                    continue
+                for fr in dec.feed(data):
+                    if fr["bytes"] in mine:
+                        continue                       # our own frame, echoed by the adapter
+                    with self.state.lock:
+                        self.state.foreign_at = time.time()
+                    if not warned:
+                        warned = True
+                        self._status(f"{self.port} PRIMARY: ANOTHER PRIMARY ON THE LINE - "
+                                     "set that PRO's DIP 1 OFF")
+                        logging.warning("primary: status frames that aren't ours: %s", fr["bytes"].hex(" "))
+                self._buttons(dec)
+            if warned and time.time() - self.state.foreign_at > 5.0:
+                warned = False
+                self._status(f"{self.port} PRIMARY: sending")
 
 
 # --------------------------------------------------------------------------- PerfectCue USB keys
@@ -1051,10 +1642,36 @@ class PortManager:
 
     ROLES = ("timer", "cue")
 
-    def __init__(self, cfg: dict, dispatch, state: ShowState, simulated: bool = False):
+    def __init__(self, cfg: dict, dispatch, state: ShowState, simulated: bool = False,
+                 config_path: str | None = None):
         self.cfg, self.dispatch, self.state = cfg, dispatch, state
         self.simulated = simulated
         self.links: dict[str, SerialLink] = {}
+        # Primary mode's timer lives here, so it keeps counting across port changes
+        self.engine = LimitimerEngine(cfg["timer"])
+        # ...and its four programs are written to config.json by themselves, shortly after
+        # any change, so a restart never loses them (other settings still wait for Save)
+        self.config_path = config_path
+        self._dirty = threading.Event()
+        if not simulated:
+            self.engine.on_change = self._dirty.set
+            threading.Thread(target=self._program_saver, daemon=True, name="program-saver").start()
+
+    def _program_saver(self):
+        while True:
+            self._dirty.wait()
+            time.sleep(0.5)                   # a run of presses becomes one write
+            self.flush_programs()
+
+    def flush_programs(self):
+        """Write the Primary programs now, if anything changed since the last write."""
+        if not self._dirty.is_set():
+            return
+        self._dirty.clear()
+        try:
+            save_primary_programs(self.engine.snapshot(), self.config_path)
+        except Exception as e:  # noqa: BLE001 - never take the clock down over a save
+            logging.warning("could not save the Primary programs: %s", e)
 
     @staticmethod
     def available():
@@ -1105,14 +1722,87 @@ class PortManager:
             with self.state.lock:
                 self.state.port_status[role] = "off"
             return
-        link = SerialLink(role, pc["port"], int(pc.get("baud", 9600)), self.dispatch, self.state,
-                          protocol=str(pc.get("protocol", "auto")).lower())
+        mode = lt_role(self.cfg) if role == "timer" else "listen"
+        if mode == "primary":
+            link = LimitimerPrimaryLink(pc["port"], self.dispatch, self.state, self.engine)
+        else:
+            # sending as a Secondary needs the RJ45 bus itself: 19200, binary frames
+            baud = 19200 if mode == "secondary" else int(pc.get("baud", 9600))
+            link = SerialLink(role, pc["port"], baud, self.dispatch, self.state,
+                              protocol=str(pc.get("protocol", "auto")).lower(), lt_mode=mode)
         self.links[role] = link
         link.start()
+
+    def press(self, name: str):
+        """A Limitimer button from the web page.  Returns (ok, message)."""
+        mode = lt_role(self.cfg)
+        if mode == "listen":
+            return False, "Limitimer mode is Listen only: pick Secondary or Primary first"
+        if self.simulated:
+            return False, "not available with --sim / --replay"
+        link = self.links.get("timer")
+        if link is None or not link.is_alive():
+            return False, "the Limitimer port is off"
+        return link.press(name)
+
+    def cue_press(self, name: str):
+        """A PerfectCue button from the web API.  Returns (ok, message)."""
+        if self.simulated:
+            return False, "not available with --sim / --replay"
+        link = self.links.get("cue")
+        if link is None or not link.is_alive():
+            return False, "the PerfectCue port is off"
+        if link.baud == 9600 or str(self.cfg["cue"].get("protocol", "auto")).lower() == "ascii":
+            return False, "sending needs the PerfectCue RJ45 direct (19200), not the TP-2000X adapter"
+        return link.cue_press(name)
+
+    def set_time(self, text):
+        """A typed set time from the web page.  Returns (ok, message)."""
+        secs, why = parse_set_time(text)
+        if secs is None:
+            return False, why
+        mode = lt_role(self.cfg)
+        if mode == "listen":
+            return False, "Limitimer mode is Listen only: pick Secondary or Primary first"
+        if self.simulated:
+            return False, "not available with --sim / --replay"
+        link = self.links.get("timer")
+        if link is None or not link.is_alive():
+            return False, "the Limitimer port is off"
+        return link.set_time(secs)
+
+
+CONFIG_WRITE_LOCK = threading.Lock()
+
+
+def _write_config(raw: dict, path: str):
+    """Write config.json whole or not at all: a crash mid-write never leaves half a file."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(raw, f, indent=2)
+    os.replace(tmp, path)
+
+
+def save_primary_programs(progs: dict, path: str | None):
+    """Write only timer.primary_programs / primary_program into config.json."""
+    path = path or os.path.join(app_dir(), "config.json")
+    with CONFIG_WRITE_LOCK:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            raw = {}
+        raw.setdefault("timer", {}).update(progs)
+        _write_config(raw, path)
 
 
 def save_settings(cfg: dict, path: str | None):
     """Write the settings the in-app panel changes back to config.json (other keys untouched)."""
+    with CONFIG_WRITE_LOCK:
+        _save_settings(cfg, path)
+
+
+def _save_settings(cfg: dict, path: str | None):
     path = path or os.path.join(app_dir(), "config.json")
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -1123,6 +1813,10 @@ def save_settings(cfg: dict, path: str | None):
         raw.setdefault(role, {})
         for k in ("enabled", "port", "baud"):
             raw[role][k] = cfg[role][k]
+    raw["timer"]["role"] = lt_role(cfg)
+    for k in ("primary_programs", "primary_program"):
+        if k in cfg["timer"]:
+            raw["timer"][k] = copy.deepcopy(cfg["timer"][k])
     disp = raw.setdefault("display", {})
     raw.setdefault("perfectcue", {})["enabled"] = bool(cfg.get("perfectcue", {}).get("enabled", True))
     for k in ("traffic_lights", "stop_at_zero", "progress_bar", "idle_show_clock", "primary_field",
@@ -1132,8 +1826,7 @@ def save_settings(cfg: dict, path: str | None):
     disp.setdefault("colors", {})["background"] = list(cfg["display"]["colors"]["background"])
     if "text" in cfg["display"]:
         disp["text"] = dict(cfg["display"]["text"])
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(raw, f, indent=2)
+    _write_config(raw, path)
     logging.info("settings saved to %s", path)
 
 
@@ -1186,6 +1879,7 @@ class SettingsPanel:
 
     # ---- rows: (key, label)
     ROWS = [("timer_port", "Limitimer port"), ("timer_baud", "Limitimer baud"),
+            ("timer_role", "Limitimer mode"),
             ("perfectcue", "PerfectCue"),
             ("cue_port", "PerfectCue port"), ("cue_baud", "PerfectCue baud"),
             ("cue_scale", "PerfectCue buttons"), ("blank_btn", "BLANK button"),
@@ -1199,6 +1893,7 @@ class SettingsPanel:
         self.draft = {
             "timer_port": r.cfg["timer"]["port"] if r.cfg["timer"].get("enabled") else "",
             "timer_baud": int(r.cfg["timer"].get("baud", 9600)),
+            "timer_role": lt_role(r.cfg),
             "cue_port": r.cfg["cue"]["port"] if r.cfg["cue"].get("enabled") else "",
             "cue_baud": int(r.cfg["cue"].get("baud", 9600)),
             "background": tuple(r.c["background"]),
@@ -1241,6 +1936,8 @@ class SettingsPanel:
             return opts
         if key in ("timer_baud", "cue_baud"):
             return [(b, str(b)) for b in BAUD_CHOICES]
+        if key == "timer_role":
+            return [(m, LT_ROLE_LABELS[m].upper()) for m in LT_ROLES]
         if key == "background":
             return [(p, self.r._bg_name(p)) for p in self.r.bg_presets]
         if key == "perfectcue":
@@ -1354,6 +2051,8 @@ class SettingsPanel:
             new = {"enabled": bool(dr[f"{role}_port"]),
                    "port": dr[f"{role}_port"] or r.cfg[role].get("port", ""),
                    "baud": dr[f"{role}_baud"]}
+            if role == "timer":
+                new["role"] = dr["timer_role"]
             if any(r.cfg[role].get(k) != v for k, v in new.items()):
                 r.cfg[role].update(new)
                 changed.append(role)
@@ -2413,11 +3112,23 @@ class Renderer:
                     cont="CONTINUE" if dip["continue_after_zero"] else "STOP@0",
                     loud="HIGH" if dip["beep_loud"] else "low",
                     beep=dip["beep_type"].upper()),
-                "    not flip-tested:  1:{mst}  2:P4 {sfmt}  3:P1-3 {pfmt}  9:{chg}".format(
-                    mst="MASTER" if dip["master"] else "slave",
+                "    1:{mst}  2:P4 {sfmt}  3:P1-3 {pfmt}  9:{chg}".format(
+                    mst=("PRIMARY (it sends)" if direct else "?") + (
+                        "  + a SECONDARY is on the line" if time.time() - self.state.secondary_at < 600 else ""),
                     sfmt="MM:SS" if dip["session_minutes"] else "HH:MM",
                     pfmt="MM:SS" if dip["program_minutes"] else "HH:MM",
                     chg="changes allowed" if dip["permit_changes"] else "LOCKED")]
+
+    def _control_state(self, now) -> dict:
+        """Limitimer control for the web page: the mode, and what the last press did."""
+        st = self.state
+        with st.lock:
+            ctl, sec, foreign = dict(st.lt_ctl), st.secondary_at, st.foreign_at
+        return {"role": lt_role(self.cfg), "roles": [[m, LT_ROLE_LABELS[m]] for m in LT_ROLES],
+                "buttons": [[k, LT_BUTTON_LABELS[k]] for k in LT_BUTTONS],
+                "last": ctl["text"], "ok": ctl["ok"], "age": (now - ctl["at"]) if ctl["at"] else None,
+                "secondary_seen": (now - sec) if sec else None,
+                "foreign": bool(foreign and now - foreign < 5)}
 
     def show(self, item: str) -> bool:
         """Is this on-screen text item switched on?"""
@@ -2491,6 +3202,12 @@ class Renderer:
                 self.set_cue_scale(val)
             elif key == "blank_btn":
                 self.show_blank = self.cfg["display"]["show_blank"] = bool(val)
+            elif key == "timer_role" and val in LT_ROLES:
+                if val != lt_role(self.cfg):
+                    self.cfg["timer"]["role"] = val
+                    if not self.ports.simulated:
+                        self.ports.apply("timer")
+                    self._toast = (f"LIMITIMER MODE:  {LT_ROLE_LABELS[val].upper()}", time.time() + 3.0)
             elif key == "primary" and val in FIELDS:
                 self.primary = self.cfg["display"]["primary_field"] = val
             elif key == "background" and isinstance(val, (list, tuple)) and len(val) == 3:
@@ -2526,6 +3243,22 @@ class Renderer:
                     self.cfg[role].update(new)
                     if not self.ports.simulated:
                         self.ports.apply(role)
+        elif kind == "timer_button":
+            # the page sees the outcome in its next state push (timer.control)
+            ok, why = self.ports.press(str(c.get("button", "")))
+            if not ok and self.ports.dispatch is not None:
+                self.ports.dispatch.control_result(why, False)
+        elif kind == "cue_button":
+            # next / back / blank (toggle) / blank_on / blank_off, sent on the PerfectCue port
+            ok, why = self.ports.cue_press(str(c.get("button", "")))
+            logging.info("web cue_button %s: %s", c.get("button"), why)
+            self.cue_last = (why, ok, time.time())          # shown on the web page
+            if not ok:
+                self._toast = (f"PERFECTCUE: {why}", time.time() + 3.0)
+        elif kind == "timer_set":
+            ok, why = self.ports.set_time(c.get("value", ""))
+            if not ok and self.ports.dispatch is not None:
+                self.ports.dispatch.control_result(why, False)
         elif kind == "save":
             save_settings(self.cfg, self.args.config)
             self._toast = ("SETTINGS SAVED (web)", time.time() + 2.0)
@@ -2596,10 +3329,16 @@ class Renderer:
                       "total_s": v["total"], "sumup_s": v["sumup"],
                       "dip": v["dip"], "follow_dip": self.follow_dip,
                       "dip_direct": v["dip_direct"],
-                      "port_status": v["ports"].get("timer", "")},
+                      "port_status": v["ports"].get("timer", ""),
+                      "control": self._control_state(now)},
             "cue": {"next": v["fwd_age"] is not None, "back": v["rev_age"] is not None,
                     "blank": bool(v["blank"]), "port_status": v["ports"].get("cue", ""),
-                    "next_count": v["fwd_count"], "back_count": v["rev_count"]},
+                    "next_count": v["fwd_count"], "back_count": v["rev_count"],
+                    # sending needs the RJ45-direct port (CzechitClock opens it at 19200)
+                    "can_send": "RJ45 direct" in v["ports"].get("cue", ""),
+                    "last": getattr(self, "cue_last", ("", None, 0.0))[0],
+                    "last_ok": getattr(self, "cue_last", ("", None, 0.0))[1],
+                    "last_age": (now - self.cue_last[2]) if getattr(self, "cue_last", None) else None},
             "settings": {"lights": self.show_lights, "bar": self.show_progress, "stop": self.stop_at_zero,
                          "perfectcue": self.cue_enabled, "idle_clock": self.idle_clock,
                          "cue_scale": self.cue_scale, "blank_btn": self.show_blank,
@@ -2986,7 +3725,7 @@ def main():
 
     if args.replay:
         args.sim = True
-    ports = PortManager(cfg, dispatch, state, simulated=args.sim)
+    ports = PortManager(cfg, dispatch, state, simulated=args.sim, config_path=args.config)
     if args.replay:
         Replay(args.replay, dispatch, args.replay_speed).start()
     elif args.sim:
@@ -3015,7 +3754,10 @@ def main():
         if missing:
             renderer._toast = (f"{', '.join(missing)} not found  -  press S to choose COM ports",
                                time.time() + 10.0)
-    renderer.run()
+    try:
+        renderer.run()
+    finally:
+        ports.flush_programs()               # a change made in the last half second
 
 
 def _report_crash(exc: BaseException):

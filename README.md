@@ -281,9 +281,29 @@ It is edge-triggered: the clock follows a switch when it *moves*, so the `M` and
 
 There is a second reason to wire to the timer: a display with **no** timer feeding it still sends perfectly valid frames. DSAN's displays have a "display clock when timer is off" switch of their own, and when it is on they put their **time of day** into the program fields. Downstream of a display, a dead or unplugged timer therefore looks like a timer frozen at some plausible value, instead of raising "no timer data".
 
-**It is off by default on purpose.** DIP 4, 5, 6 and 7+8 are confirmed by moving one switch at a time, and DIP 10 by moving it and seeing nothing change; 1, 2, 3 and 9 agree with DSAN's own label on the back of the timer but have not been flip-tested (see `LIMITIMER_RJ45_PROTOCOL.md`). Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to, with the unconfirmed half on its own line. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
+**It is off by default on purpose.** Every switch has now been moved one at a time (see `LIMITIMER_RJ45_PROTOCOL.md`): DIP 2-9 each have their own bit, and DIP 10-12 aren't on the bus. **DIP 1 isn't in the bytes either.** A timer with DIP 1 OFF (Secondary) simply stops sending, so the clock reads DIP 1 from the line instead: a timer that sends polls and status frames is the Primary, and a Secondary shows up only when someone presses one of its buttons. Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
 
 This needs the RJ45 direct wiring: a TP-2000X adapter speaks the ASCII protocol, which doesn't carry the switches, and the overlay then says so.
+
+## Controlling the Limitimer: Secondary and Primary modes
+
+Besides reading the Limitimer, the clock can drive it. Pick the mode in **Settings (S) → Limitimer mode**, on the web page under **Limitimer control**, or with `timer.role` in `config.json`. All three need the RJ45 direct wiring (19200).
+
+| Mode | What the PC does |
+|---|---|
+| **Listen only** (default) | Reads the timer, as before. Never sends anything. |
+| **Secondary** | Acts like a second PRO-2000 set to Secondary (DIP 1 OFF). The buttons on the web page are sent to the Primary PRO on the line. |
+| **Primary** | **The PC is the timer.** It counts the four programs and sends the frames that the displays follow. A real PRO set to Secondary can still be used as the button panel. |
+
+**Web page buttons:** P1-P4, Start/Stop, Sum-up ±1:00, Repeat, Set Seconds, Blink, Beep and Clear (Clear asks first). They do exactly what the same buttons on the PRO do. The line under them says what happened to the last press.
+
+**Total time field:** type the selected program's set time and press Enter or Set: `5` = 5:00, `5:30`, `1:05:00` (up to 4:33:03). As the Primary, the PC sets it at once. As a Secondary it can only press buttons, so it presses Total ±1:00 until it is within 0:30, then Set Seconds and ±0:01, reading the PRO's frame after each press. A long change takes a while (about a third of a second per press); any button pressed on the page meanwhile stops it. With DIP 9 OFF it refuses while the timer runs, as the PRO would.
+
+**Secondary mode.** Wire the adapter to the Primary PRO's line, the same as for reading it. Each press goes out right after the Primary's poll, when the line is quiet. The clock then watches the next status frames and sends the press again (up to 3 tries) **only if nothing changed**, so a lost press gets retried but a Start/Stop that worked is never undone. If a press still doesn't take, the page says "NOT taken". A display's output jack has no poll and can't be sent to, and the page says so.
+
+**Primary mode.** Unplug the PRO, or set its **DIP 1 OFF** so it becomes a Secondary. The PC sends a poll and a status frame every 90 ms, like a PRO, and obeys a Secondary PRO's buttons. If another Primary is talking on the same line, the clock shows **ANOTHER PRIMARY ON THE LINE**. The four programs (set time, sum-up, Blink/Beep) and the selected program live on the PC; a Secondary PRO only recalls and changes them with its buttons, and its own stored times are never used. They are written to `config.json` (`timer.primary_programs`) by themselves half a second after any change, and on exit, so a restart comes back with them; no other setting is saved that way. Elapsed time and running are not kept: after a restart every program is stopped at 0 elapsed. `timer.primary_dips` sets the DIP bytes the PC sends (default `20 3F`, all switches ON: count down, MM:SS). The display still decides stop/continue at zero with its own DIP 5.
+
+The two-way wiring is the same as for reading: A+, B- and GND only, and never pins 1 and 8. **Try it on the bench before a show.** The protocol was proven on 2026-12-02/05 with a PRO-2000, a DSAN display and a test sender, but these two modes are new in the clock itself.
 
 ## Time of day when there's no timer data
 
