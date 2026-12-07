@@ -13,7 +13,7 @@ This pinout is confirmed by DSAN's own diagram, "Limitimer Model PRO-2000 Fiber 
 | 3 and 6 | D+ | A+ |
 | 4 and 5 | **G (ground)** | GND |
 
-The diagram also gives **19200 baud, 8 data bits, no parity, 1 stop bit**, which matches the decode. The line is half-duplex. The PRO-2000 transmits, and the app only listens.
+The diagram also gives **19200 baud, 8 data bits, no parity, 1 stop bit**, which matches the decode. The line is half-duplex. The Primary PRO-2000 transmits; a Secondary PRO only sends a short message per button press. The app listens by default, and can also send as a Secondary or take the Primary's place (see *Second controller* and *The PC as the Primary* below).
 
 Waveshare RXD LED: off when idle and flickering = correct. Lit steadily = A and B are swapped.
 
@@ -69,14 +69,14 @@ The switch names and their ON/OFF meanings below are **DSAN's own**, from the la
 
 | DIP | DSAN's label | Bit | Status |
 |---|---|---|---|
-| 1 | SLAVE-MASTER: Master (ON) | byte 3 `& 0x01` | agrees with the label, not flip-tested |
-| 2 | COUNTING PROGRAM 4: MM:SS (ON), HH:MM (OFF) | byte 3 `& 0x02` | agrees with the label, not flip-tested |
-| 3 | COUNTING PROGRAMS 1,2,3: MM:SS (ON), HH:MM (OFF) | byte 3 `& 0x04` | agrees with the label, not flip-tested |
+| 1 | SLAVE-MASTER: Master (ON) | **not in the frame**: byte 3 bit 0 is 1 in every recording. With DIP 1 OFF the PRO stops sending altogether | **confirmed** 2026-12-02 |
+| 2 | COUNTING PROGRAM 4: MM:SS (ON), HH:MM (OFF) | byte 3 `& 0x02` | **confirmed** 2026-12-02 |
+| 3 | COUNTING PROGRAMS 1,2,3: MM:SS (ON), HH:MM (OFF) | byte 3 `& 0x04` | **confirmed** 2026-12-02 |
 | 4 | COUNTING DIRECTION: Count Down (ON), Count Up (OFF) | byte 3 `& 0x08` | **confirmed** |
 | 5 | COUNTING BEHAVIOR: Continue after zero (ON), else stop | byte 3 `& 0x10` | **confirmed** |
 | 6 | SOUND VOLUME: High (ON) | byte 3 `& 0x20` | **confirmed** |
 | 7+8 | SELECT BEEP SOUNDS | **the sound number**, not the switches: byte 3 `& 0x40` is the low bit, byte 2 `& 0x01` the high bit | **confirmed** |
-| 9 | SETTINGS PERMISSION: allow time changes while the clock runs (ON) | byte 2 `& 0x20` | agrees with the label, not flip-tested |
+| 9 | SETTINGS PERMISSION: allow time changes while the clock runs (ON) | byte 2 `& 0x20` | **confirmed** 2026-12-02 |
 | 10 | TRANSMITTER: No Signal (OFF) | — | **confirmed absent**: moving it changed nothing |
 | 11+12 | WIRELESS COMMUNICATION (PRO-2000BT): channel | — | not on the bus |
 
@@ -105,7 +105,7 @@ so the frame carries the resulting **sound number**, which is why both switches 
 
 Each switch cleared exactly its own bit and nothing else. **The switches are read live**: DIP 4 was moved without a power cycle and the byte followed immediately. **DIP 10 is the negative control**: moving it changed nothing at all, as the label's "TRANSMITTER" function and the absence of any spare bit both predict.
 
-The remaining switches - 1, 2, 3 and 9 - have never been moved, but every one of their bits agrees with the photographed switch positions: 1 ON (master), 2 and 3 ON (MM:SS), 9 ON (changes allowed). That is corroboration, not proof.
+On 2026-12-02 all twelve switches were moved one at a time. DIP 2, 3 and 9 each cleared exactly their own bit. **DIP 1 changed nothing in the frame** (byte 3 bit 0 is 1 in every recording); instead, with DIP 1 OFF the PRO went completely silent - no poll, no status frame - for the 11 s until it was switched back ON. So DIP 1 is read from the line, not from the bytes: a PRO that sends polls and status frames is the Primary.
 
 **Byte 2** is `0x20` with these switch positions: bit 5 set, which is DIP 9 ON, matching the photo, and the sound's high bit clear. Only that sound bit has been seen to move (`0x21` with DIP 7 and 8 off), so the byte does carry switch data rather than being a fixed marker, but bit 5 itself has never moved. The through-the-display captures are the only ones with other values (`0x1F`, `0x1E`) - see below.
 
@@ -125,7 +125,7 @@ Wiring the adapter **after** a large display (Limitimer → display → RS-485) 
 
 The clincher: on 2026-11-19 the two baselines were captured 2.5 minutes apart with **P1 running the whole time** - it reads 0 s elapsed at 14:57:13 in the first and 149 s at 14:59:42 in the second, exactly the wall-clock gap. The timer was never powered down and no switch was touched, yet the config bytes changed. They are the display's own.
 
-Read with the table above, the display announces itself as a **slave** (byte 3 bit 0 clear) while the Limitimer is the **master** (bit set) - which is exactly what DSAN's DIP 1, "one timer must be master", describes. Its byte 3 also reads stop-at-zero and low volume where the timer read continue and high, so it is a separate set of settings, not a copy.
+Byte 3 bit 0 is clear in the display's frames and set in the Limitimer's. That once looked like DIP 1 (master/slave), but the 2026-12-02 flip test showed DIP 1 is not in these bytes at all, so it is just another of the display's own bits. Its byte 3 also reads stop-at-zero and low volume where the timer read continue and high, so it is a separate set of settings, not a copy.
 
 **Proved on 2026-11-20 with the display alone** - the Limitimer unplugged entirely. The display still transmits: 214 CRC-valid status frames in 21 s, one every 100 ms, the ticker stepping by one, no heartbeat, and the config bytes `1E 0E`, byte for byte the same as when the timer was attached. So those bytes are the display's own, not anything passed through from the timer.
 
@@ -174,14 +174,57 @@ Confirmed 2026-10-23: program 2 set to 2:00 and run for 30 s. Byte 5 = 1, byte 1
 - What **reset** looks like on the bus. In the 2026-10-23 test, elapsed stayed at 30 s after stop and reset.
 
 - The Beep (bit 2) and Blink (bit 1) meanings come from the order of the button presses on 2026-10-04, not from labelled notes.
-- DIP 1, 2, 3 and 9 have never been moved. Their bits match the label and the photographed switch positions, but a flip test would make them certain.
+- What the Primary's 6-byte poll is for. The display doesn't need it, and a Secondary doesn't wait for it.
+- The bytes that were 00 in every frame (block +2, +5, +8 and byte 50).
 - Bits 1-4 of byte 2, which are set only in the display's frames (`0x1E`, `0x1F`) and never in the Limitimer's (`0x20`). A device type or address?
 - What the rest of the display's byte 3 means.
+
+## Second controller (Primary + Secondary)
+
+Recorded 2026-12-05: Primary PRO (DIP 1 ON) -> Secondary PRO (DIP 1 OFF) -> USB adapter, buttons pressed on the Secondary only. DSAN's user guide: the Secondary "sends keystroke commands to control the Primary timer ... Count processing is always handled by the Primary timer."
+
+The line carries the Primary's poll and status frames as usual, plus one 8-byte message per press from the Secondary:
+
+```
+81 30 PP KK 83 C1 C2 FF
+```
+- `PP` = program selected when the button was pressed, 0-3 (same as status byte 5)
+- `KK` = button code
+- `C1 C2` = CRC-16/MODBUS over `81 30 PP KK 83`, high byte first
+- Example, Start/Stop on program 1: `81 30 00 08 83 7F 51 FF`
+
+| Code | Button | Effect on the Primary's frame |
+|---|---|---|
+| `00` `01` `02` `03` | Program 4, 3, 2, 1 | selected program |
+| `04` / `05` | Sum-up - / + | sum-up -1:00 / +1:00 |
+| `06` / `07` | Total time - / + | set time -1:00 / +1:00 |
+| `08` | Start/Stop | running bit |
+| `09` | Repeat | stops and sets elapsed to 0; set time kept |
+| `0A` / `0B` | Blink / Beep | status bits 02 / 04 |
+| `0E` | Clear | set time 0:00 |
+| `0F` | Set Seconds | set-seconds mode (08) with the 5..0 countdown |
+
+Codes `0C`, `0D` and above `0F` were never seen. Every one in the table was seen acting on the Primary's frame within 50-150 ms.
+
+**Timing and collisions.** The Secondary sends when the line looks quiet, 0-95 ms after a poll *or* a status frame. 3 of 27 presses landed on a status frame; that frame failed its CRC, the Primary ignored the press, and the Secondary did **not** resend it. The Primary acts on a press in its 2nd status frame after it (120-260 ms).
+
+**The PC as a Secondary** (`timer.role = "secondary"`, proved 2026-12-05 with a PowerShell sender): a press sent at most 20 ms after the end of a poll, and only if nothing else has started on the line, went through 20 times out of 21. The app does the same, then watches the next 4 status frames and sends again (up to 3 tries) **only if the value did not change**. Start/Stop toggles, so a blind resend could undo a press that worked. A press that has nothing to change (Program 2 when P2 is already selected, Clear at 0:00) is sent once and not checked. Sending needs the Primary's line: a display's output jack has no poll, and the app refuses to send there.
+
+## The PC as the Primary
+
+`timer.role = "primary"`: the PC takes the Primary PRO's place. Proved 2026-12-02 for the display (it ran from PC frames alone with the PRO unplugged); the Secondary side follows from the 2026-12-05 recordings.
+
+- Poll and status frame alternately, about 90 ms apart (one cycle about every 180 ms), like a PRO. The display falls back to its own time of day after **4-5 s** without a frame, so the sender never pauses that long.
+- The PC counts the four programs itself and obeys a Secondary PRO's button messages with the effects in the table above. Repeat brings back the last set time after a Clear, as the PRO's Repeat does.
+- Byte 4 ticks 0-9 every 100 ms; the display ignores it anyway.
+- Bytes 2-3 are `timer.primary_dips` (default `20 3F` = all twelve switches ON). The display only takes MM:SS / HH:MM from them; it decides stop/continue at zero with its **own** DIP 5. DIP 9 (byte 2 `& 0x20`) is honoured: with it off, times can't be changed while running.
+- Times go out as two bytes after a `00`, so 4:33:03 is the most the PC will send: the leading byte was `00` in every recording.
+- There must be **no other Primary** on the line. If status frames that aren't the PC's own turn up, the app shows "ANOTHER PRIMARY ON THE LINE". Set that PRO's DIP 1 OFF to make it a Secondary.
 
 # PerfectCue RJ45 bus
 
 - Pinout (confirmed on a real PerfectCue): 1/8 = +12 V, 3/6 = D+ (A), **4/5 = D- (B), 2/7 = GND**. B- and GND are swapped compared with the Limitimer. The XLR jack carries 1 = +12 V, 2 = GND, 3 = B (D-).
 - Line settings are 19200 8N1. The cue light sends **one byte per button press**: `0x0F` Next, `0x1F` Previous, `0x2F` Blank (yellow off), `0x3F` Blank (yellow on).
 - At rest both data lines sit near 0 V, with no fail-safe bias, so the transmitter only drives the line while it is sending.
-- Source: Bitfocus Companion DSAN PerfectCue module documentation. That source also says that sending Enter, arrow keys or letters to a cue light in master mode flashes its LEDs. This app never transmits.
+- Source: Bitfocus Companion DSAN PerfectCue module documentation. That source also says that sending Enter, arrow keys or letters to a cue light in master mode flashes its LEDs. This app never transmits on the PerfectCue line.
 - Our first PerfectCue tests heard nothing because the adapter GND was on pin 1 (+12 V) instead of pins 2/7.

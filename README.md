@@ -193,7 +193,7 @@ With it off, the BACK / BLANK / NEXT panel disappears and the clock and lights u
 The BACK / BLANK / NEXT buttons can be scaled from **50 %** to **250 %** of their normal size. The clock gives up or takes the space it needs, and the labels shrink automatically if a tile gets too narrow. The panel never takes more than 45 % of the screen height.
 - **`[` / `]` keys:** smaller / bigger, live.
 - **Settings (S) → PerfectCue buttons**, saved to `config.json`.
-- **Web page → Display → PerfectCue button size** slider, live. **Save all settings** keeps it.
+- **Web page → Display → PerfectCue button size** slider, live, and remembered.
 - **`config.json`:** `display.cue_panel_scale` (1.0 = normal).
 
 **BLANK button:** BLANK sits between BACK and NEXT at **half their width**. If you don't use blank, hide it and BACK and NEXT each take half the panel. Switch it in **Settings (S) → BLANK button**, on the web page under **Display → BLANK button**, or with `display.show_blank` in `config.json`.
@@ -240,9 +240,11 @@ The clock runs a small web page, so you can control it from any **phone, tablet 
    - **Live:** the main window itself, mirrored. The clock works out what it is drawing and pushes it to the page as it happens, so the countdown, the time of day, the traffic lights, the progress bar, the NEXT / BACK / BLANK flashes and presenter messages appear here at the same moment they appear on screen. The preview uses the same layout, colours and window shape as the output, so what you see is what the room sees.
    - **Message to presenter:** type a message or tap a preset; pick a color; choose to show it until cleared or for 10 s, 30 s or 1 min; and optionally make it **flash** or fill the **full screen**. Then **Send**, and **Clear** when done. A normal message appears in a band above the clock and the clock keeps running underneath it. **Full screen** replaces the clock until you clear it.
    - **Display:** traffic lights, progress bar, stop at zero, PerfectCue, clock when no data, fullscreen, main display (remaining, elapsed or time of day), background color, and which output to use.
-   - **Inputs:** Limitimer and PerfectCue port and baud, port rescan, and **Save all settings**.
+   - **Inputs:** Limitimer and PerfectCue port and baud, and port rescan.
    - **This web page:** the **web port** (see below).
-3. Changes apply immediately. **Save all settings** makes them the defaults for the next start.
+3. Changes apply immediately.
+
+**Remembered settings:** the clock saves its settings to `config.json` by itself, about a second after any change and again when it closes. So it always opens the way it was last left: background, every toggle, text items, main display, PerfectCue button size, fullscreen and output, ports and baud, Limitimer mode and web port. It doesn't matter whether the change came from the web page, the Settings panel (S) or a key on the clock (L, G, Z, M, K, T, P, [ ]). Start-up flags (`--fullscreen`, `--windowed`, `--display`, `--web-port`) apply to that run only and aren't saved. Runs with `--sim` or `--replay` never write `config.json`.
 
 **How it keeps up:** the page holds an event stream open (server-sent events) and the clock pushes each change down it, so nothing waits for the next poll. If a browser or network can't keep a stream open, the page falls back to polling on its own and the header says `polling` instead of `live`.
 
@@ -254,7 +256,7 @@ The page is on **8080** unless you change it. Three ways to change it, all of wh
 
 - **Settings (S) → Web port:** pick one from the list, or just type the number you want. **SAVE** restarts the web server on it. If the port is already taken by something else, Settings says so and keeps the old one.
 - **Web page → This web page → Web port:** type a port and press **Change port**. The clock moves its server and the page follows itself to the new address.
-- **`config.json`:** `web.port`. **Save all settings** and the Settings panel's **SAVE** both write it here.
+- **`config.json`:** `web.port`. Changing it anywhere writes it here.
 
 The new address is shown in the hint bar (`H`), in the Settings panel and on the web page. `--web-port 9000` on the command line overrides the config for one run.
 
@@ -281,9 +283,29 @@ It is edge-triggered: the clock follows a switch when it *moves*, so the `M` and
 
 There is a second reason to wire to the timer: a display with **no** timer feeding it still sends perfectly valid frames. DSAN's displays have a "display clock when timer is off" switch of their own, and when it is on they put their **time of day** into the program fields. Downstream of a display, a dead or unplugged timer therefore looks like a timer frozen at some plausible value, instead of raising "no timer data".
 
-**It is off by default on purpose.** DIP 4, 5, 6 and 7+8 are confirmed by moving one switch at a time, and DIP 10 by moving it and seeing nothing change; 1, 2, 3 and 9 agree with DSAN's own label on the back of the timer but have not been flip-tested (see `LIMITIMER_RJ45_PROTOCOL.md`). Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to, with the unconfirmed half on its own line. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
+**It is off by default on purpose.** Every switch has now been moved one at a time (see `LIMITIMER_RJ45_PROTOCOL.md`): DIP 2-9 each have their own bit, and DIP 10-12 aren't on the bus. **DIP 1 isn't in the bytes either.** A timer with DIP 1 OFF (Secondary) simply stops sending, so the clock reads DIP 1 from the line instead: a timer that sends polls and status frames is the Primary, and a Secondary shows up only when someone presses one of its buttons. Whatever the setting, the reading is always shown: press **D** for the debug overlay, which prints the raw bytes, where they came from and what they decode to. The web page shows the same under the preview. Check it against the switches on your own timer before trusting it to run a show.
 
 This needs the RJ45 direct wiring: a TP-2000X adapter speaks the ASCII protocol, which doesn't carry the switches, and the overlay then says so.
+
+## Controlling the Limitimer: Secondary and Primary modes
+
+Besides reading the Limitimer, the clock can drive it. Pick the mode in **Settings (S) → Limitimer mode**, on the web page under **Limitimer control**, or with `timer.role` in `config.json`. All three need the RJ45 direct wiring (19200).
+
+| Mode | What the PC does |
+|---|---|
+| **Listen only** (default) | Reads the timer, as before. Never sends anything. |
+| **Secondary** | Acts like a second PRO-2000 set to Secondary (DIP 1 OFF). The buttons on the web page are sent to the Primary PRO on the line. |
+| **Primary** | **The PC is the timer.** It counts the four programs and sends the frames that the displays follow. A real PRO set to Secondary can still be used as the button panel. |
+
+**Web page buttons:** P1-P4, Start/Stop, Sum-up ±1:00, Repeat, Set Seconds, Blink, Beep and Clear (Clear asks first). They do exactly what the same buttons on the PRO do. The line under them says what happened to the last press.
+
+**Total time field:** type the selected program's set time and press Enter or Set: `5` = 5:00, `5:30`, `1:05:00` (up to 4:33:03). As the Primary, the PC sets it at once. As a Secondary it can only press buttons, so it presses Total ±1:00 until it is within 0:30, then Set Seconds and ±0:01, reading the PRO's frame after each press. A long change takes a while (about a third of a second per press); any button pressed on the page meanwhile stops it. With DIP 9 OFF it refuses while the timer runs, as the PRO would.
+
+**Secondary mode.** Wire the adapter to the Primary PRO's line, the same as for reading it. Each press goes out right after the Primary's poll, when the line is quiet. The clock then watches the next status frames and sends the press again (up to 3 tries) **only if nothing changed**, so a lost press gets retried but a Start/Stop that worked is never undone. If a press still doesn't take, the page says "NOT taken". A display's output jack has no poll and can't be sent to, and the page says so.
+
+**Primary mode.** Unplug the PRO, or set its **DIP 1 OFF** so it becomes a Secondary. The PC sends a poll and a status frame every 90 ms, like a PRO, and obeys a Secondary PRO's buttons. If another Primary is talking on the same line, the clock shows **ANOTHER PRIMARY ON THE LINE**. The four programs (set time, sum-up, Blink/Beep) and the selected program live on the PC; a Secondary PRO only recalls and changes them with its buttons, and its own stored times are never used. They are written to `config.json` (`timer.primary_programs`) by themselves half a second after any change, and on exit, so a restart comes back with them; no other setting is saved that way. Elapsed time and running are not kept: after a restart every program is stopped at 0 elapsed. `timer.primary_dips` sets the DIP bytes the PC sends (default `20 3F`, all switches ON: count down, MM:SS). The display still decides stop/continue at zero with its own DIP 5.
+
+The two-way wiring is the same as for reading: A+, B- and GND only, and never pins 1 and 8. **Try it on the bench before a show.** The protocol was proven on 2026-12-02/05 with a PRO-2000, a DSAN display and a test sender, but these two modes are new in the clock itself.
 
 ## Time of day when there's no timer data
 
@@ -305,7 +327,7 @@ There are four ways to switch them:
 - **Web page → Text on screen:** a switch for each item, plus **Minimal (clock only)** and **Show everything** buttons.
 - **T key:** hides or shows all text at once. Each item's own setting is kept for when you switch back.
 - **Settings (S) → On-screen text:** the same all-on/all-off switch.
-- **`config.json`:** set `display.text` and `display.show_text`. **Save all settings** on the web page writes your choices here.
+- **`config.json`:** set `display.text` and `display.show_text`. Your choices are written here automatically.
 
 When the whole top row (label, program and time of day) is off, the clock grows into that space.
 
