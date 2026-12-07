@@ -193,7 +193,7 @@ With it off, the BACK / BLANK / NEXT panel disappears and the clock and lights u
 The BACK / BLANK / NEXT buttons can be scaled from **50 %** to **250 %** of their normal size. The clock gives up or takes the space it needs, and the labels shrink automatically if a tile gets too narrow. The panel never takes more than 45 % of the screen height.
 - **`[` / `]` keys:** smaller / bigger, live.
 - **Settings (S) → PerfectCue buttons**, saved to `config.json`.
-- **Web page → Display → PerfectCue button size** slider, live. **Save all settings** keeps it.
+- **Web page → Display → PerfectCue button size** slider, live, and remembered.
 - **`config.json`:** `display.cue_panel_scale` (1.0 = normal).
 
 **BLANK button:** BLANK sits between BACK and NEXT at **half their width**. If you don't use blank, hide it and BACK and NEXT each take half the panel. Switch it in **Settings (S) → BLANK button**, on the web page under **Display → BLANK button**, or with `display.show_blank` in `config.json`.
@@ -240,9 +240,11 @@ The clock runs a small web page, so you can control it from any **phone, tablet 
    - **Live:** the main window itself, mirrored. The clock works out what it is drawing and pushes it to the page as it happens, so the countdown, the time of day, the traffic lights, the progress bar, the NEXT / BACK / BLANK flashes and presenter messages appear here at the same moment they appear on screen. The preview uses the same layout, colours and window shape as the output, so what you see is what the room sees.
    - **Message to presenter:** type a message or tap a preset; pick a color; choose to show it until cleared or for 10 s, 30 s or 1 min; and optionally make it **flash** or fill the **full screen**. Then **Send**, and **Clear** when done. A normal message appears in a band above the clock and the clock keeps running underneath it. **Full screen** replaces the clock until you clear it.
    - **Display:** traffic lights, progress bar, stop at zero, PerfectCue, clock when no data, fullscreen, main display (remaining, elapsed or time of day), background color, and which output to use.
-   - **Inputs:** Limitimer and PerfectCue port and baud, port rescan, and **Save all settings**.
+   - **Inputs:** Limitimer and PerfectCue port and baud, and port rescan.
    - **This web page:** the **web port** (see below).
-3. Changes apply immediately. **Save all settings** makes them the defaults for the next start.
+3. Changes apply immediately.
+
+**Remembered settings:** the clock saves its settings to `config.json` by itself, about a second after any change and again when it closes. So it always opens the way it was last left: background, every toggle, text items, main display, PerfectCue button size, fullscreen and output, ports and baud, Limitimer mode and web port. It doesn't matter whether the change came from the web page, the Settings panel (S) or a key on the clock (L, G, Z, M, K, T, P, [ ]). Start-up flags (`--fullscreen`, `--windowed`, `--display`, `--web-port`) apply to that run only and aren't saved. Runs with `--sim` or `--replay` never write `config.json`.
 
 **How it keeps up:** the page holds an event stream open (server-sent events) and the clock pushes each change down it, so nothing waits for the next poll. If a browser or network can't keep a stream open, the page falls back to polling on its own and the header says `polling` instead of `live`.
 
@@ -254,7 +256,7 @@ The page is on **8080** unless you change it. Three ways to change it, all of wh
 
 - **Settings (S) → Web port:** pick one from the list, or just type the number you want. **SAVE** restarts the web server on it. If the port is already taken by something else, Settings says so and keeps the old one.
 - **Web page → This web page → Web port:** type a port and press **Change port**. The clock moves its server and the page follows itself to the new address.
-- **`config.json`:** `web.port`. **Save all settings** and the Settings panel's **SAVE** both write it here.
+- **`config.json`:** `web.port`. Changing it anywhere writes it here.
 
 The new address is shown in the hint bar (`H`), in the Settings panel and on the web page. `--web-port 9000` on the command line overrides the config for one run.
 
@@ -325,7 +327,7 @@ There are four ways to switch them:
 - **Web page → Text on screen:** a switch for each item, plus **Minimal (clock only)** and **Show everything** buttons.
 - **T key:** hides or shows all text at once. Each item's own setting is kept for when you switch back.
 - **Settings (S) → On-screen text:** the same all-on/all-off switch.
-- **`config.json`:** set `display.text` and `display.show_text`. **Save all settings** on the web page writes your choices here.
+- **`config.json`:** set `display.text` and `display.show_text`. Your choices are written here automatically.
 
 When the whole top row (label, program and time of day) is off, the clock grows into that space.
 

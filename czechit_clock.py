@@ -63,7 +63,7 @@ except ImportError:  # simulator still works without pyserial
     list_ports = None
 
 APP_NAME = "Czechit Clock"
-VERSION = "1.15"
+VERSION = "1.16"
 
 
 def _in_mac_bundle() -> bool:
@@ -1202,7 +1202,6 @@ class LimitimerEngine:
     def set_total(self, secs: int) -> tuple:
         """A typed set time for the selected program.  Like Total +/-, it becomes the time
         Repeat goes back to."""
-        now = time.monotonic()
         with self.lock:
             p = self.progs[self.sel]
             if p["since"] is not None and not (self.dips[0] & 0x20):
@@ -1809,6 +1808,18 @@ def _save_settings(cfg: dict, path: str | None):
             raw = json.load(f)
     except (OSError, ValueError):
         raw = {}
+    _put_settings(raw, cfg)
+    _write_config(raw, path)
+    logging.info("settings saved to %s", path)
+
+
+def settings_snapshot(cfg: dict) -> dict:
+    """Exactly what save_settings would write, for telling whether anything changed."""
+    return copy.deepcopy(_put_settings({}, cfg))
+
+
+def _put_settings(raw: dict, cfg: dict) -> dict:
+    """Copy the remembered settings from cfg into raw (a config.json dict); returns raw."""
     for role in ("timer", "cue"):
         raw.setdefault(role, {})
         for k in ("enabled", "port", "baud"):
@@ -1826,8 +1837,7 @@ def _save_settings(cfg: dict, path: str | None):
     disp.setdefault("colors", {})["background"] = list(cfg["display"]["colors"]["background"])
     if "text" in cfg["display"]:
         disp["text"] = dict(cfg["display"]["text"])
-    _write_config(raw, path)
-    logging.info("settings saved to %s", path)
+    return raw
 
 
 BAUD_CHOICES = [9600, 19200, 38400, 57600, 115200, 4800, 2400]
@@ -2478,6 +2488,9 @@ class Renderer:
         self.web_url = None
         self.web = None                             # the running WebControl, if any
         self.web_port = clamp_web_port(cfg.get("web", {}).get("port", DEFAULT_WEB_PORT))
+        self._saved_snap = None                     # settings as last saved (autosave)
+        self._config_web_port = self.web_port       # --web-port is for one run: never saved
+        self._autosave_at = 0.0
         self.message = {"text": "", "color": "white", "flash": False, "until": 0.0, "big": False}
         self.cue_enabled = bool(cfg.get("perfectcue", {}).get("enabled", True))
         with state.lock:
@@ -3573,6 +3586,45 @@ class Renderer:
             self._toast = (f"STOP AT ZERO {'ON' if self.stop_at_zero else 'OFF'}", time.time() + 2.0)
         return True
 
+    # ---- remember settings: whatever is on screen is written to config.json by itself, so the
+    #      clock always opens the way it was last left (web page, Settings or keyboard alike)
+    def _live_to_cfg(self):
+        """Copy what the clock is showing now into cfg (keyboard toggles only change the screen)."""
+        d = self.cfg["display"]
+        d["traffic_lights"], d["progress_bar"] = bool(self.show_lights), bool(self.show_progress)
+        d["stop_at_zero"], d["primary_field"] = bool(self.stop_at_zero), self.primary
+        d["show_text"], d["text"] = bool(self.show_text), dict(self.text_opts)
+        d["idle_show_clock"], d["show_blank"] = bool(self.idle_clock), bool(self.show_blank)
+        d["cue_panel_scale"] = self.cue_scale
+        d["colors"]["background"] = [int(x) for x in self.c["background"]]
+        if not (self.args.windowed or self.args.fullscreen):   # a start-up flag is not a choice
+            d["mode"] = "fullscreen" if self.fullscreen else "window"
+        if self.args.display is None:
+            d["index"] = self.display_index
+        if self.args.web_port and self.web_port == self.args.web_port:
+            self.cfg.setdefault("web", {})["port"] = self._config_web_port
+
+    def autosave(self, force: bool = False):
+        """Save the settings if they changed; checked at most once a second, and at exit."""
+        now = time.time()
+        if not force and now < self._autosave_at:
+            return
+        self._autosave_at = now + 1.0
+        if self.args.run_seconds or self.args.replay or getattr(self.ports, "simulated", False):
+            return                                   # tests, replays and --sim never touch config.json
+        self._live_to_cfg()
+        snap = settings_snapshot(self.cfg)
+        if self._saved_snap is None:                 # first look: what we started with
+            self._saved_snap = snap
+            return
+        if snap == self._saved_snap:
+            return
+        self._saved_snap = snap                      # also on failure: no retry every second
+        try:
+            save_settings(self.cfg, self.args.config)
+        except OSError as e:
+            logging.warning("could not remember settings in config.json: %s", e)
+
     def set_cue_scale(self, v):
         self.cue_scale = self.cfg["display"]["cue_panel_scale"] = clamp_cue_scale(v)
 
@@ -3629,6 +3681,7 @@ class Renderer:
                     self.apply_cmd(self.web_cmds.get_nowait())
                 except Exception as e:  # noqa: BLE001 - a bad web command never stops the clock
                     logging.warning("web command failed: %s", e)
+            self.autosave()
             self.draw()
             if self.settings.open:
                 self.settings.draw()
@@ -3640,6 +3693,7 @@ class Renderer:
             clock.tick(self.d["fps"])
         if not self.args.run_seconds:
             self.save_window_state()
+        self.autosave(force=True)
         pg.quit()
 
 
